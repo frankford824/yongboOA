@@ -11,6 +11,20 @@ public sealed record SessionBootstrapSnapshot(
     AssetWorkbenchBootstrapDto? WorkbenchBootstrap
 );
 
+/// <summary>当新入职员工使用一次性初始密码首次登录时抛出，服务端仅放行改密与登出接口。</summary>
+public sealed class MustChangePasswordException : Exception
+{
+    public string Username { get; }
+    public string DisplayName { get; }
+
+    public MustChangePasswordException(string username, string displayName)
+        : base("首次登录必须先修改初始密码。")
+    {
+        Username = username;
+        DisplayName = string.IsNullOrWhiteSpace(displayName) ? username : displayName;
+    }
+}
+
 /// <summary>会话、身份与工作台入口客户端（遵循统一 OA Cookie 与主站 Bearer 双模式契约）。</summary>
 public sealed class SessionClient
 {
@@ -52,7 +66,32 @@ public sealed class SessionClient
             _transport.MarkOaSessionEstablished(true);
         }
 
-        return await HydrateIdentityAsync(loginResp.Data?.User, ct).ConfigureAwait(false);
+        var loginUser = loginResp.Data?.User;
+        if (loginUser?.MustChangePassword == true)
+        {
+            throw new MustChangePasswordException(
+                string.IsNullOrWhiteSpace(loginUser.Username) ? username.Trim() : loginUser.Username,
+                loginUser.EffectiveName);
+        }
+
+        return await HydrateIdentityAsync(loginUser, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>首次登录强制修改初始密码（成功后服务端将吊销旧会话，需以新密码重新登录）。</summary>
+    public async Task ChangePasswordAsync(
+        string oldPassword,
+        string newPassword,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(oldPassword) || string.IsNullOrWhiteSpace(newPassword))
+            throw new ArgumentException("请输入当前密码和新密码。");
+
+        await _transport.SendNoContentAsync(
+            HttpMethod.Put,
+            "/v1/auth/password",
+            "/v1/auth/password",
+            new { old_password = oldPassword, new_password = newPassword, confirm = newPassword },
+            cancellationToken: ct).ConfigureAwait(false);
     }
 
     public async Task<SessionBootstrapSnapshot> HydrateIdentityAsync(

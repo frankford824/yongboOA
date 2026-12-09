@@ -218,7 +218,12 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
 
     public int UnreadNotificationCount => Notifications.Count(n => !n.IsRead);
 
-    public int PendingApprovalCount => FinanceDocCounts != null ? FinanceDocCounts.Todo : Bills.Count(b => b.State == "待审批");
+    public int PendingOnboardingApprovalCount { get; private set; }
+    public int PendingApprovalCount => (FinanceDocCounts != null ? FinanceDocCounts.Todo : Bills.Count(b => b.ItemKind == "finance" && b.State == "待审批")) + PendingOnboardingApprovalCount;
+
+    // 首次登录强制改密上下文（当新入职账号 must_change_password=true 时触发）
+    private (string BaseUrl, ApiAuthMode Mode, string Username, string OldPassword, bool? RememberAutoLogin)? _pendingPasswordRotation;
+    public event Action<string, string>? MustChangePasswordRequested;
 
     public (int Running, int Failed, int Done) UploadSummary => (
         Uploads.Count(u => u.State == "上传中"),
@@ -492,6 +497,17 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
 
             return true;
         }
+        catch (MustChangePasswordException mce)
+        {
+            _pendingPasswordRotation = (normalizedUrl, effectiveMode, username.Trim(), password, rememberAutoLogin);
+            RunOnUi(() =>
+            {
+                IsConnecting = false;
+                LoginErrorMessage = "";
+                MustChangePasswordRequested?.Invoke(mce.Username, mce.DisplayName);
+            });
+            return false;
+        }
         catch (YongboApiException ex)
         {
             RunOnUi(() =>
@@ -510,6 +526,33 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                 LoginErrorMessage = $"登录失败：{FormatUserFriendlyError(ex)}";
             });
             return false;
+        }
+    }
+
+    /// <summary>完成首次登录强制改密（PUT /v1/auth/password），随后自动以新密码重新登录进入工作台。</summary>
+    public async Task<(bool Ok, string? Error)> ChangeInitialPasswordAndReloginAsync(string newPassword)
+    {
+        if (_pendingPasswordRotation is not { } pending)
+            return (false, "当前无待修改初始密码的登录会话，请重新登录。");
+        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < 8)
+            return (false, "新密码长度不能少于 8 位。");
+        if (string.Equals(newPassword, pending.OldPassword, StringComparison.Ordinal))
+            return (false, "新密码不能与初始密码相同。");
+
+        try
+        {
+            await Api.Session.ChangePasswordAsync(pending.OldPassword, newPassword).ConfigureAwait(false);
+            _pendingPasswordRotation = null;
+            var ok = await LoginToServerAsync(pending.BaseUrl, pending.Mode, pending.Username, newPassword, pending.RememberAutoLogin).ConfigureAwait(false);
+            return ok ? (true, null) : (false, string.IsNullOrWhiteSpace(LoginErrorMessage) ? "改密成功，但自动重新登录失败，请使用新密码手动登录。" : LoginErrorMessage);
+        }
+        catch (YongboApiException ex)
+        {
+            return (false, ex.UserFriendlyMessage);
+        }
+        catch (Exception ex)
+        {
+            return (false, FormatUserFriendlyError(ex));
         }
     }
 
@@ -1491,13 +1534,15 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             var pubTplTask = SafeCallAsync(() => Api.Finance.ListTemplatesAsync(includeDrafts: false));
             var countsTask = SafeCallAsync(() => Api.Finance.GetDocumentCountsAsync());
             var catsTask = SafeCallAsync(() => Api.Finance.GetCategoriesAsync());
+            var finNotifyTask = SafeCallAsync(() => Api.Finance.GetNotificationsAsync(limit: 50));
 
-            await Task.WhenAll(docsTask, draftTplTask, pubTplTask, countsTask, catsTask).ConfigureAwait(false);
+            await Task.WhenAll(docsTask, draftTplTask, pubTplTask, countsTask, catsTask, finNotifyTask).ConfigureAwait(false);
             var page = await docsTask.ConfigureAwait(false);
             var draftResp = await draftTplTask.ConfigureAwait(false);
             var pubResp = await pubTplTask.ConfigureAwait(false);
             var counts = await countsTask.ConfigureAwait(false);
             var serverCategories = await catsTask.ConfigureAwait(false);
+            var finNotify = await finNotifyTask.ConfigureAwait(false);
             if (serverCategories is { Count: > 0 })
                 FinanceTaxonomy.SyncFromServer(serverCategories);
 
@@ -1506,12 +1551,47 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             var allTemplates = draftResp?.Items ?? pubResp?.Items ?? FinanceTemplates;
             var pubTemplates = pubResp?.Items ?? allTemplates.Where(t => t.IsPublished).ToList();
 
-            var mapped = page.Items.Select(doc =>
+            var onboardingTodos = (finNotify?.Todos ?? [])
+                .Where(t => string.Equals(t.NotificationType, "oa_onboarding_case", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(t.Payload?.Kind, "onboarding_approve", StringComparison.OrdinalIgnoreCase))
+                .Where(t => !string.IsNullOrWhiteSpace(t.Payload?.DocumentId))
+                .ToList();
+
+            var mapped = new List<ApprovalBill>();
+            if (FinanceQueue is "todo" or "all")
+            {
+                foreach (var ot in onboardingTodos)
+                {
+                    var docId = ot.Payload!.DocumentId;
+                    var cand = string.IsNullOrWhiteSpace(ot.Payload.Title) ? "候选人" : ot.Payload.Title;
+                    if (!string.IsNullOrWhiteSpace(FinanceSearchQuery)
+                        && !cand.Contains(FinanceSearchQuery, StringComparison.OrdinalIgnoreCase)
+                        && !docId.Contains(FinanceSearchQuery, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    mapped.Add(new ApprovalBill
+                    {
+                        Id = docId,
+                        ItemKind = "onboarding",
+                        Title = $"员工入职审批 · {cand}",
+                        Applicant = cand,
+                        Amount = "入职单",
+                        AmountCents = 0,
+                        RawState = ot.Payload.State ?? "pending_approval",
+                        State = "待审批",
+                        Note = $"人事入职 · {FormatShortTime(ot.CreatedAt)}".Trim(' ', '·'),
+                        DocumentVersion = 1
+                    });
+                }
+            }
+
+            mapped.AddRange(page.Items.Select(doc =>
             {
                 var cents = doc.EffectiveAmountCents;
                 return new ApprovalBill
                 {
                     Id = doc.Id,
+                    ItemKind = "finance",
                     Title = doc.DisplayTitle,
                     Applicant = string.IsNullOrWhiteSpace(doc.ApplicantName) ? "申请人" : doc.ApplicantName!,
                     Amount = ApiValueHelpers.CentsToYuan(cents).ToString("N2", CultureInfo.InvariantCulture),
@@ -1522,7 +1602,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                     DocumentCurrent = doc.Current,
                     DocumentVersion = doc.Version
                 };
-            }).ToList();
+            }));
             _moduleLastLoaded[OaModule.Approve] = DateTimeOffset.UtcNow;
 
             RunOnUi(() =>
@@ -1531,6 +1611,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                 FinanceTemplates = allTemplates;
                 FinancePublishedTemplates = pubTemplates;
                 if (counts != null) FinanceDocCounts = counts;
+                PendingOnboardingApprovalCount = onboardingTodos.Count;
                 Bills = mapped;
                 if (SelectedBillId == null || !mapped.Any(b => b.Id == SelectedBillId))
                     SelectedBillId = mapped.FirstOrDefault()?.Id;
@@ -1777,8 +1858,13 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                     var title = string.IsNullOrWhiteSpace(rawTitle) || rawTitle!.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')
                         ? MapEventTypeLabel(string.IsNullOrWhiteSpace(rawTitle) ? n.NotificationType : rawTitle!)
                         : rawTitle!;
-                    var body = ExtractPayloadString(n.Payload, "message") ?? ExtractPayloadString(n.Payload, "task_no") ?? "";
+                    var body = ExtractPayloadString(n.Payload, "message") ?? ExtractPayloadString(n.Payload, "task_no") ?? ExtractPayloadString(n.Payload, "due_date") ?? ExtractPayloadString(n.Payload, "planned_join_date") ?? "";
                     var hasTask = n.Payload != null && n.Payload.ContainsKey("task_id");
+                    var nType = (n.NotificationType ?? "").Trim().ToLowerInvariant();
+                    var targetMod = hasTask ? OaModule.Tasks
+                        : nType == "oa_onboarding_approval" ? OaModule.Approve
+                        : nType is "oa_onboarding_arrival" or "oa_contract_expiring" or "oa_probation_review" or "oa_onboarding_welcome" ? OaModule.People
+                        : OaModule.Inbox;
                     list.Add(new NotificationItem
                     {
                         Id = $"main-{n.Id}",
@@ -1787,7 +1873,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                         Title = string.IsNullOrWhiteSpace(title) ? "工作台通知" : title,
                         Subtitle = string.IsNullOrWhiteSpace(body) ? FormatShortTime(n.CreatedAt) : $"{body} · {FormatShortTime(n.CreatedAt)}",
                         State = n.IsRead ? "已读" : "未读",
-                        TargetModule = hasTask ? OaModule.Tasks : OaModule.Inbox,
+                        TargetModule = targetMod,
                         TargetTaskIndex = 0,
                         IsRead = n.IsRead
                     });
@@ -2595,7 +2681,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         return "";
     }
 
-    public static string MapEventTypeLabel(string eventType, string? title = null)
+    public static string MapEventTypeLabel(string? eventType, string? title = null)
     {
         var key = (eventType ?? "").Trim().ToLowerInvariant().Replace('-', '_');
         var mapped = key switch
@@ -2627,6 +2713,11 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             "finance.todo" or "finance_todo" => "有新的费用审批待处理",
             "finance.approved" or "finance_approved" => "费用审批已通过",
             "finance.returned" or "finance_returned" => "费用审批已退回",
+            "oa_onboarding_approval" => "有新的员工入职单待你审批",
+            "oa_onboarding_arrival" => "明日有新员工计划报到，请做好入职准备",
+            "oa_onboarding_welcome" => "欢迎加入永箔工作台",
+            "oa_contract_expiring" => "员工劳动合同即将到期提醒",
+            "oa_probation_review" => "员工试用期转正评估提醒",
             _ when key.Contains("cost") => "更新了成本信息",
             _ when key.Contains("filing") => "触发了 ERP 建档同步",
             _ when key.Contains("sku_sync_failed") => "SKU 同步失败提醒",

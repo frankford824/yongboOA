@@ -1248,13 +1248,16 @@ public sealed partial class PersonnelView
             return;
         }
 
-        // 三态模式切换器：自动分配（推荐） | 手动指定 | 暂不开通
-        var modeSeg = new SegmentedSelect(this,
-        [
-            new KeyValuePair<string, string>("auto", "自动分配（推荐）"),
-            new KeyValuePair<string, string>("manual", "手动指定账号"),
-            new KeyValuePair<string, string>("skip", "暂不开通")
-        ], provisionModeSelection);
+        // 账号模式切换器：自动分配（推荐） | 手动指定 | 返聘复用（检测到历史停用账号时显示） | 暂不开通
+        var modeItems = new List<KeyValuePair<string, string>>
+        {
+            new("auto", "自动分配（推荐）"),
+            new("manual", "手动指定账号")
+        };
+        if (activeProvisionPreview?.ExistingDisabledUserId is > 0)
+            modeItems.Add(new("rehire_reactivate", $"返聘复用 ({activeProvisionPreview.ExistingDisabledUsername ?? "历史账号"})"));
+        modeItems.Add(new("skip", "暂不开通"));
+        var modeSeg = new SegmentedSelect(this, modeItems, provisionModeSelection);
         modeSeg.SelectionChanged += key =>
         {
             provisionModeSelection = key;
@@ -1272,7 +1275,7 @@ public sealed partial class PersonnelView
             card.Children.Add(Text("仅建立人事花名册、合同与薪酬档案，暂不为其开通运营工作台登录账号。", 13.5, true));
             card.Children.Add(Text("适用场景：纯线下劳务外包、暂未报到或无须进入工作台系统的岗位。后续可随时在花名册中补开账号。", 12.5, false, true));
             card.Children.Add(UiHelpers.PrimaryButton("确认暂不开通并完成该项", p, S(12.5), () =>
-                _ = ExecuteProvisionAccountAsync(c, new AccountProvisionRequestDto { Mode = "skip" })));
+                _ = ExecuteProvisionAccountAsync(c, new AccountProvisionRequestDto { Version = c.Version, Mode = "skip" })));
             section.Children.Add(UiHelpers.Card(card, p, new Thickness(18, 16, 18, 16), 10));
             onboardingDetailPanel.Children.Add(section);
             return;
@@ -1414,16 +1417,21 @@ public sealed partial class PersonnelView
         }
 
         // 一键开通主按钮
-        var submitLabel = isManual ? "按手动配置开通工作台账号" : "一键自动分配并开通工作台账号";
+        var isRehire = provisionModeSelection == "rehire_reactivate";
+        var submitLabel = isRehire
+            ? $"返聘重新激活账号 ({preview?.ExistingDisabledUsername ?? "历史账号"})"
+            : (isManual ? "按手动配置开通工作台账号" : "一键自动分配并开通工作台账号");
         card.Children.Add(UiHelpers.PrimaryButton(submitLabel, p, S(13), () =>
         {
             int.TryParse(empNoInput.Text.Trim(), out var parsedEmpNo);
             var req = new AccountProvisionRequestDto
             {
+                Version = c.Version,
                 Mode = provisionModeSelection,
-                Username = usernameInput.Text.Trim(),
+                Username = isRehire ? preview?.ExistingDisabledUsername : usernameInput.Text.Trim(),
                 EmployeeNo = parsedEmpNo > 0 ? parsedEmpNo : null,
                 InitialPassword = actualPwd,
+                ReactivateUserId = isRehire ? preview?.ExistingDisabledUserId : null,
                 Roles = [.. selectedRoles],
                 ShopIds = [.. selectedShops],
                 ImGroups = preview?.RecommendedImGroups ?? [],
@@ -1523,7 +1531,12 @@ public sealed partial class PersonnelView
     {
         try
         {
-            try { await store.Api.Onboarding.UpdateCaseAsync(c.Id, c, lifetime.Token); onboardingPreviewMode = false; }
+            try
+            {
+                var section = string.IsNullOrWhiteSpace(checklistKey) ? "profile" : checklistKey;
+                await store.Api.Onboarding.UpdateCaseAsync(c.Id, c, section: section, ct: lifetime.Token);
+                onboardingPreviewMode = false;
+            }
             catch (Exception ex) when (OnboardingLocalPreviewStore.IsBackendNotImplemented(ex))
             { onboardingPreviewMode = true; onboardingPreview.SaveCaseDetails(c, checklistKey, CurrentActorName); }
 

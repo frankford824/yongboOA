@@ -57,11 +57,12 @@ public sealed class ApproveSplitView : Grid
     private StackPanel? _segRow;
     private TextBox? _queueSearchBox;
 
-    // 单据详情异步缓存（完整字段 / 明细 / 附件 / 审批步骤 / 时间轴 / 解密账号）
+    // 单据详情异步缓存（完整字段 / 明细 / 附件 / 审批步骤 / 时间轴 / 解密账号 / 入职办理单）
     private string? _hydratedDocId;
     private bool _hydratedRevealed;
     private bool _hydratingDoc;
     private OaFinanceDocumentDto? _hydratedDoc;
+    private OnboardingCaseDto? _hydratedOnboardingCase;
 
     // 审批内联操作状态
     private string _inlineActionMode = ""; // "" | "return" | "reject" | "adjust" | "void"
@@ -120,6 +121,7 @@ public sealed class ApproveSplitView : Grid
     {
         ResetInlineAction();
         _hydratedDoc = null;
+        _hydratedOnboardingCase = null;
         _hydratedDocId = null;
         _hydratedRevealed = false;
         UpdateQueueSelectionVisuals();
@@ -913,14 +915,33 @@ public sealed class ApproveSplitView : Grid
         var id = _store.SelectedBillId;
         if (string.IsNullOrWhiteSpace(id) || !_store.IsLiveConnected) return;
 
+        var bill = _store.Bills.FirstOrDefault(x => x.Id == id);
         _hydratingDoc = true;
         try
         {
+            if (bill?.ItemKind == "onboarding")
+            {
+                var oc = await _store.Api.Onboarding.GetCaseAsync(id, reveal: reveal).ConfigureAwait(false);
+                UiDispatch.Run(_dq, "ApproveSplitView.HydrateOnboarding", () =>
+                {
+                    if (_store.SelectedBillId != id) return;
+                    _hydratedOnboardingCase = oc;
+                    _hydratedDoc = null;
+                    _hydratedDocId = id;
+                    _hydratedRevealed = reveal;
+                    _hydratingDoc = false;
+                    if (_activeTab == CenterTab.Docs)
+                        BuildDetail(_store.Settings.CurrentPalette);
+                });
+                return;
+            }
+
             var doc = await _store.Api.Finance.GetDocumentAsync(id, reveal: reveal).ConfigureAwait(false);
             UiDispatch.Run(_dq, "ApproveSplitView.HydrateDoc", () =>
             {
                 if (_store.SelectedBillId != id) return;
                 _hydratedDoc = doc;
+                _hydratedOnboardingCase = null;
                 _hydratedDocId = id;
                 _hydratedRevealed = reveal;
                 _hydratingDoc = false;
@@ -935,6 +956,158 @@ public sealed class ApproveSplitView : Grid
                 _hydratingDoc = false;
                 CrashLogger.Log("ApproveSplitView.HydrateSelectedDocument", ex);
             });
+        }
+    }
+
+    private void BuildOnboardingApprovalDetail(ApprovalBill b, ThemePalette p)
+    {
+        var oc = _hydratedDocId == b.Id ? _hydratedOnboardingCase : null;
+
+        // 1. 顶部抬头卡
+        var head = new StackPanel { Spacing = 10 };
+        var kicker = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        kicker.Children.Add(UiHelpers.AnchorPill("员工入职审批", p, S(11)));
+        if (oc != null && !string.IsNullOrWhiteSpace(oc.CaseNo))
+            kicker.Children.Add(new TextBlock { Text = oc.CaseNo, FontFamily = FontCatalog.MonospaceFont, FontSize = S(12), Foreground = UiHelpers.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center });
+        kicker.Children.Add(UiHelpers.StatusPill(oc != null ? OnboardingStatus.Label(oc.Status) : b.State, p, S(10.5)));
+        head.Children.Add(kicker);
+
+        head.Children.Add(new TextBlock
+        {
+            Text = oc != null ? $"{oc.CandidateName} · {oc.JobTitle}" : b.Title,
+            FontSize = S(19),
+            FontWeight = FontWeights.Bold,
+            Foreground = UiHelpers.Brush(p.Fg)
+        });
+
+        if (oc == null)
+        {
+            head.Children.Add(new TextBlock
+            {
+                Text = _hydratingDoc ? "正在加载入职办理单完整信息…" : "入职单详情暂未加载，请点击重试。",
+                FontSize = S(12.5),
+                Foreground = UiHelpers.Brush(p.Muted)
+            });
+            if (!_hydratingDoc)
+                head.Children.Add(UiHelpers.QuietButton("重新加载详情", p, S(12), false, () => _ = HydrateSelectedDocumentAsync(reveal: false)));
+            _detailRoot.Children.Add(UiHelpers.Card(head, p));
+            return;
+        }
+
+        var regularTotal = oc.OfferSalary.RegularTotalCents;
+        var probationTotal = oc.OfferSalary.ProbationTotalCents;
+        var summaryRow = new TextBlock
+        {
+            Text = $"用工类型：{OnboardingCatalog.EmploymentLabel(oc.EmploymentType)} · 计划报到：{oc.PlannedJoinDate} · 试用期：{oc.ProbationMonths} 个月 · 转正总包：{OnboardingCatalog.FormatCentsShort(regularTotal)}/月（试用期 {OnboardingCatalog.FormatCentsShort(probationTotal)}/月）",
+            FontSize = S(12.5),
+            Foreground = UiHelpers.Brush(p.Sub),
+            TextWrapping = TextWrapping.Wrap
+        };
+        head.Children.Add(summaryRow);
+        if (regularTotal >= 1_200_000)
+        {
+            head.Children.Add(new TextBlock
+            {
+                Text = "注：月总包达到 ¥12,000，系统已按规则自动触发总经办加签节点。",
+                FontSize = S(12),
+                Foreground = UiHelpers.Brush(p.Gold),
+                FontWeight = FontWeights.SemiBold
+            });
+        }
+        _detailRoot.Children.Add(UiHelpers.Card(head, p));
+
+        // 2. 候选人与 Offer 薪酬卡片
+        var infoStack = new StackPanel { Spacing = 8 };
+        infoStack.Children.Add(new TextBlock { Text = "入职条件与薪酬方案", FontSize = S(14), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+        var rows = new (string K, string V)[]
+        {
+            ("候选人 / 手机", $"{oc.CandidateName} · {oc.Mobile}" + (string.IsNullOrWhiteSpace(oc.Email) ? "" : $" · {oc.Email}")),
+            ("部门 / 职级", $"{(string.IsNullOrWhiteSpace(oc.DepartmentName) ? $"部门 #{oc.DepartmentId}" : oc.DepartmentName)} · {oc.JobTitle}" + (string.IsNullOrWhiteSpace(oc.JobLevel) ? "" : $" ({oc.JobLevel})")),
+            ("计薪方式", OnboardingCatalog.PayModeLabel(oc.OfferSalary.PayMode)),
+            ("底薪明细", $"转正底薪 {OnboardingCatalog.FormatCentsShort(oc.OfferSalary.RegularBaseCents)} · 试用底薪 {OnboardingCatalog.FormatCentsShort(oc.OfferSalary.ProbationBaseCents)}"),
+            ("津贴 / 绩效 / 餐交", $"岗位津贴 {OnboardingCatalog.FormatCentsShort(oc.OfferSalary.PositionAllowanceCents)} · 绩效目标 {OnboardingCatalog.FormatCentsShort(oc.OfferSalary.PerformanceTargetCents)} · 餐交补贴 {OnboardingCatalog.FormatCentsShort(oc.OfferSalary.MealTransportCents)}"),
+            ("社保 / 公积金基数", $"社保 {OnboardingCatalog.FormatCentsShort(oc.OfferSalary.SocialSecurityBaseCents)} · 公积金 {OnboardingCatalog.FormatCentsShort(oc.OfferSalary.HousingFundBaseCents)} ({oc.OfferSalary.HousingFundRateBp / 100.0:F1}%)"),
+            ("备注说明", string.IsNullOrWhiteSpace(oc.Remark) ? "—" : oc.Remark!)
+        };
+        foreach (var (k, v) in rows)
+        {
+            var r = new Grid { ColumnSpacing = 12 };
+            r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+            r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            r.Children.Add(new TextBlock { Text = k, FontSize = S(12), Foreground = UiHelpers.Brush(p.Muted) });
+            var val = new TextBlock { Text = v, FontSize = S(12.5), Foreground = UiHelpers.Brush(p.Fg), TextWrapping = TextWrapping.Wrap };
+            Grid.SetColumn(val, 1);
+            r.Children.Add(val);
+            infoStack.Children.Add(r);
+        }
+        _detailRoot.Children.Add(UiHelpers.Card(infoStack, p));
+
+        // 3. 审批节点流
+        if (oc.ApprovalSteps.Count > 0)
+        {
+            var flowStack = new StackPanel { Spacing = 8 };
+            flowStack.Children.Add(new TextBlock { Text = "入职审批流程", FontSize = S(14), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+            foreach (var st in oc.ApprovalSteps.OrderBy(x => x.StepNo))
+            {
+                var line = new Grid { ColumnSpacing = 10 };
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var desc = $"第 {st.StepNo} 步 · {st.NodeName}" + (string.IsNullOrWhiteSpace(st.ApproverName) ? $" (UID {st.ApproverId})" : $" · {st.ApproverName}");
+                if (!string.IsNullOrWhiteSpace(st.Comment)) desc += $" · 意见：{st.Comment}";
+                line.Children.Add(new TextBlock { Text = desc, FontSize = S(12.5), Foreground = UiHelpers.Brush(p.Fg), TextWrapping = TextWrapping.Wrap });
+                var stText = st.Status switch { "approved" => "已通过", "pending" => "审批中", "returned" => "已退回", "rejected" => "已拒绝", _ => "等待中" };
+                var pill = UiHelpers.StatusPill(stText, p, S(10.5));
+                Grid.SetColumn(pill, 1);
+                line.Children.Add(pill);
+                flowStack.Children.Add(line);
+            }
+            _detailRoot.Children.Add(UiHelpers.Card(flowStack, p));
+        }
+
+        // 4. 审批操作栏
+        if (string.Equals(oc.Status, OnboardingStatus.PendingApproval, StringComparison.OrdinalIgnoreCase))
+        {
+            var actStack = new StackPanel { Spacing = 10 };
+            var commentBox = new TextBox
+            {
+                Header = "审批意见（退回或拒绝时必填）",
+                PlaceholderText = "填写意见或核准说明…",
+                Text = _actionCommentDraft
+            };
+            commentBox.TextChanged += (_, _) => _actionCommentDraft = commentBox.Text;
+            actStack.Children.Add(commentBox);
+
+            async Task SubmitOnboardingDecision(string decisionAction, string label)
+            {
+                if (decisionAction is "return" or "reject" && string.IsNullOrWhiteSpace(_actionCommentDraft))
+                {
+                    _store.ShowToast($"{label}前请先填写审批意见", "warn");
+                    return;
+                }
+                try
+                {
+                    await _store.Api.Onboarding.DecideCaseAsync(oc.Id, new OnboardingDecisionRequestDto
+                    {
+                        Action = decisionAction,
+                        Comment = _actionCommentDraft.Trim(),
+                        Version = oc.Version
+                    });
+                    _actionCommentDraft = "";
+                    _store.ShowToast($"已完成入职审批：{oc.CandidateName}（{label}）", "checkmark");
+                    _ = _store.RefreshLiveFinanceAsync();
+                    _ = _store.RefreshLiveNotificationsAsync();
+                }
+                catch (Exception ex) { _store.ShowToast($"入职审批操作失败：{ex.Message}", "warn"); }
+            }
+
+            var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            btnRow.Children.Add(UiHelpers.PrimaryButton("同意入职", p, S(12.5), () => _ = SubmitOnboardingDecision("approve", "同意")));
+            btnRow.Children.Add(UiHelpers.QuietButton("退回修改", p, S(12.5), false, () => _ = SubmitOnboardingDecision("return", "退回修改")));
+            btnRow.Children.Add(UiHelpers.DangerButton("拒绝", p, S(12.5), () => _ = SubmitOnboardingDecision("reject", "拒绝")));
+            btnRow.Children.Add(UiHelpers.GhostButton("前往人事入职管理", p, S(12), () => _store.OpenModule(OaModule.People)));
+            actStack.Children.Add(btnRow);
+
+            _detailRoot.Children.Add(UiHelpers.Card(actStack, p));
         }
     }
 
@@ -959,6 +1132,12 @@ public sealed class ApproveSplitView : Grid
                 btnRow.Children.Add(UiHelpers.QuietButton("配置审批模板", p, S(12.5), false, () => SwitchTab(CenterTab.Manage)));
             empty.Children.Add(btnRow);
             _detailRoot.Children.Add(UiHelpers.Card(empty, p));
+            return;
+        }
+
+        if (b.ItemKind == "onboarding")
+        {
+            BuildOnboardingApprovalDetail(b, p);
             return;
         }
 

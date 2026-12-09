@@ -179,6 +179,7 @@ public sealed class FrontendAccessDto
 
 public sealed class WorkflowUserDto
 {
+    [JsonPropertyName("must_change_password")] public bool MustChangePassword { get; set; }
     [JsonPropertyName("id")] public long Id { get; set; }
     [JsonPropertyName("username")] public string Username { get; set; } = "";
     [JsonPropertyName("account")] public string? Account { get; set; }

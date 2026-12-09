@@ -95,13 +95,73 @@ public sealed class AuthLandingView : Grid
 
         _store.PropertyChanged += OnStorePropertyChanged;
         _store.Settings.PropertyChanged += OnSettingsPropertyChanged;
+        _store.MustChangePasswordRequested += OnMustChangePasswordRequested;
         Unloaded += (_, _) =>
         {
             _store.PropertyChanged -= OnStorePropertyChanged;
             _store.Settings.PropertyChanged -= OnSettingsPropertyChanged;
+            _store.MustChangePasswordRequested -= OnMustChangePasswordRequested;
         };
 
         Rebuild(animate: true);
+    }
+
+    private void OnMustChangePasswordRequested(string username, string displayName)
+    {
+        UiDispatch.Run(_dq, "AuthLandingView.MustChangePassword", () => _ = ShowMustChangePasswordDialogAsync(username, displayName));
+    }
+
+    private async Task ShowMustChangePasswordDialogAsync(string username, string displayName)
+    {
+        if (XamlRoot == null) return;
+        var p = _store.Settings.CurrentPalette;
+        var newPassBox = new PasswordBox { Header = "新密码（至少 8 位）", PlaceholderText = "请输入您的新登录密码" };
+        var confirmBox = new PasswordBox { Header = "确认新密码", PlaceholderText = "请再次输入新密码" };
+        var errText = new TextBlock { FontSize = 12, Foreground = UiHelpers.Brush(p.Bad), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(new TextBlock
+        {
+            Text = $"欢迎加入永箔，{displayName}（{username}）！\n您正在使用管理员发放的一次性初始密码，按安全规范须立即设置新密码后方可进入工作台。",
+            FontSize = 12.5,
+            Foreground = UiHelpers.Brush(p.Sub),
+            TextWrapping = TextWrapping.Wrap
+        });
+        body.Children.Add(newPassBox);
+        body.Children.Add(confirmBox);
+        body.Children.Add(errText);
+
+        while (true)
+        {
+            var dlg = YongboDialog.Create(p, XamlRoot, "首次登录 · 修改初始密码", body, DialogSize.Compact, primaryText: "保存新密码并进入", closeText: "取消", icon: "lock");
+            if (await YongboDialog.ShowAsync(dlg) != ContentDialogResult.Primary)
+                return;
+
+            var np = newPassBox.Password ?? "";
+            var cp = confirmBox.Password ?? "";
+            if (np.Length < 8)
+            {
+                errText.Text = "新密码长度不能少于 8 位。";
+                errText.Visibility = Visibility.Visible;
+                continue;
+            }
+            if (!string.Equals(np, cp, StringComparison.Ordinal))
+            {
+                errText.Text = "两次输入的新密码不一致。";
+                errText.Visibility = Visibility.Visible;
+                continue;
+            }
+
+            var (ok, err) = await _store.ChangeInitialPasswordAndReloginAsync(np);
+            if (ok)
+            {
+                if (_passBox != null) _passBox.Password = "";
+                return;
+            }
+
+            errText.Text = err ?? "修改密码失败，请稍后重试。";
+            errText.Visibility = Visibility.Visible;
+        }
     }
 
     private void OnStorePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

@@ -1,6 +1,73 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace YongboOA.Core.Api;
+
+/// <summary>兼容后端 JSON_OBJECT 返回数字 ID（如 completed_by / provisioned_by / operator_id）或字符串的宽松字符串转换器。</summary>
+public sealed class FlexibleNullableStringConverter : JsonConverter<string?>
+{
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) => reader.TokenType switch
+    {
+        JsonTokenType.Null => null,
+        JsonTokenType.String => reader.GetString(),
+        JsonTokenType.Number => reader.TryGetInt64(out var i) ? i.ToString(CultureInfo.InvariantCulture) : reader.GetDouble().ToString(CultureInfo.InvariantCulture),
+        JsonTokenType.True => "true",
+        JsonTokenType.False => "false",
+        _ => JsonDocument.ParseValue(ref reader).RootElement.ToString()
+    };
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        if (value == null) writer.WriteNullValue();
+        else writer.WriteStringValue(value);
+    }
+}
+
+/// <summary>兼容后端 JSON 数组内元素为数字（如 im_groups / shop_ids）或字符串，统一读入 List&lt;string&gt;。</summary>
+public sealed class FlexibleStringListConverter : JsonConverter<List<string>>
+{
+    public override List<string> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var list = new List<string>();
+        if (reader.TokenType == JsonTokenType.Null) return list;
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
+            return list;
+        }
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.String:
+                    var s = reader.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) list.Add(s);
+                    break;
+                case JsonTokenType.Number:
+                    list.Add(reader.TryGetInt64(out var i) ? i.ToString(CultureInfo.InvariantCulture) : reader.GetDouble().ToString(CultureInfo.InvariantCulture));
+                    break;
+                case JsonTokenType.Null:
+                    break;
+                default:
+                    list.Add(JsonDocument.ParseValue(ref reader).RootElement.ToString());
+                    break;
+            }
+        }
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<string> value, JsonSerializerOptions options)
+    {
+        writer.WriteStartArray();
+        if (value != null)
+        {
+            foreach (var item in value)
+                writer.WriteStringValue(item);
+        }
+        writer.WriteEndArray();
+    }
+}
 
 // =========================================================================
 // 员工入职办理体系、扩展档案、劳动/劳务合同、薪酬台账与账号装配契约
@@ -126,7 +193,7 @@ public sealed class OnboardingChecklistItemDto
     [JsonPropertyName("label")] public string Label { get; set; } = "";
     [JsonPropertyName("status")] public string Status { get; set; } = "pending"; // pending | done | waived
     [JsonPropertyName("owner_role")] public string OwnerRole { get; set; } = "HR";
-    [JsonPropertyName("completed_by")] public string? CompletedBy { get; set; }
+    [JsonPropertyName("completed_by"), JsonConverter(typeof(FlexibleNullableStringConverter))] public string? CompletedBy { get; set; }
     [JsonPropertyName("completed_at")] public string? CompletedAt { get; set; }
     [JsonPropertyName("note")] public string? Note { get; set; }
 }
@@ -217,7 +284,7 @@ public sealed class EmployeeContractDto
     [JsonPropertyName("end_date")] public string? EndDate { get; set; }
     [JsonPropertyName("probation_end_date")] public string? ProbationEndDate { get; set; }
     [JsonPropertyName("signed_date")] public string? SignedDate { get; set; }
-    [JsonPropertyName("attachment_names")] public List<string> AttachmentNames { get; set; } = [];
+    [JsonPropertyName("attachments"), JsonConverter(typeof(FlexibleStringListConverter))] public List<string> AttachmentNames { get; set; } = [];
     [JsonPropertyName("remark")] public string? Remark { get; set; }
     [JsonPropertyName("version")] public int Version { get; set; }
 }
@@ -242,7 +309,8 @@ public sealed class EmployeeCompensationDto
     [JsonPropertyName("variable_rule")] public string? VariableRule { get; set; }
     [JsonPropertyName("status")] public string Status { get; set; } = "active"; // active | superseded
     [JsonPropertyName("note")] public string? Note { get; set; }
-    [JsonPropertyName("operator_name")] public string? OperatorName { get; set; }
+    [JsonPropertyName("operator_name"), JsonConverter(typeof(FlexibleNullableStringConverter))] public string? OperatorName { get; set; }
+    [JsonPropertyName("operator_id"), JsonConverter(typeof(FlexibleNullableStringConverter))] public string? OperatorId { get; set; }
 
     [JsonIgnore] public long ProbationTotalCents => ProbationBaseCents + PositionAllowanceCents + PerformanceTargetCents + MealTransportCents;
     [JsonIgnore] public long RegularTotalCents => RegularBaseCents + PositionAllowanceCents + PerformanceTargetCents + MealTransportCents;
@@ -256,7 +324,7 @@ public sealed class AccountProvisionPresetDto
     [JsonPropertyName("job_title_pattern")] public string JobTitlePattern { get; set; } = "";
     [JsonPropertyName("default_roles")] public List<string> DefaultRoles { get; set; } = [];
     [JsonPropertyName("default_modules")] public List<string> DefaultModules { get; set; } = [];
-    [JsonPropertyName("default_im_groups")] public List<string> DefaultImGroups { get; set; } = [];
+    [JsonPropertyName("default_im_groups"), JsonConverter(typeof(FlexibleStringListConverter))] public List<string> DefaultImGroups { get; set; } = [];
     [JsonPropertyName("username_rule")] public string UsernameRule { get; set; } = "pinyin"; // pinyin | pinyin_empno | prefix_empno
     [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
 }
@@ -269,13 +337,14 @@ public sealed class AccountProvisionPreviewDto
     [JsonPropertyName("matched_preset_id")] public string? MatchedPresetId { get; set; }
     [JsonPropertyName("matched_preset_name")] public string? MatchedPresetName { get; set; }
     [JsonPropertyName("recommended_roles")] public List<string> RecommendedRoles { get; set; } = [];
-    [JsonPropertyName("recommended_im_groups")] public List<string> RecommendedImGroups { get; set; } = [];
+    [JsonPropertyName("recommended_im_groups"), JsonConverter(typeof(FlexibleStringListConverter))] public List<string> RecommendedImGroups { get; set; } = [];
     [JsonPropertyName("existing_disabled_user_id")] public long? ExistingDisabledUserId { get; set; }
     [JsonPropertyName("existing_disabled_username")] public string? ExistingDisabledUsername { get; set; }
 }
 
 public sealed class AccountProvisionRequestDto
 {
+    [JsonPropertyName("version")] public int Version { get; set; } = 1;
     [JsonPropertyName("mode")] public string Mode { get; set; } = "auto"; // auto | manual | rehire_reactivate | skip
     [JsonPropertyName("username")] public string? Username { get; set; }
     [JsonPropertyName("employee_no")] public int? EmployeeNo { get; set; }
@@ -296,9 +365,9 @@ public sealed class AccountProvisionResultDto
     [JsonPropertyName("employee_no")] public int EmployeeNo { get; set; }
     [JsonPropertyName("one_time_password")] public string? OneTimePassword { get; set; }
     [JsonPropertyName("assigned_roles")] public List<string> AssignedRoles { get; set; } = [];
-    [JsonPropertyName("assigned_shop_ids")] public List<string> AssignedShopIds { get; set; } = [];
-    [JsonPropertyName("assigned_im_groups")] public List<string> AssignedImGroups { get; set; } = [];
-    [JsonPropertyName("provisioned_by")] public string? ProvisionedBy { get; set; }
+    [JsonPropertyName("assigned_shop_ids"), JsonConverter(typeof(FlexibleStringListConverter))] public List<string> AssignedShopIds { get; set; } = [];
+    [JsonPropertyName("assigned_im_groups"), JsonConverter(typeof(FlexibleStringListConverter))] public List<string> AssignedImGroups { get; set; } = [];
+    [JsonPropertyName("provisioned_by"), JsonConverter(typeof(FlexibleNullableStringConverter))] public string? ProvisionedBy { get; set; }
     [JsonPropertyName("provisioned_at")] public string? ProvisionedAt { get; set; }
 }
 
@@ -325,7 +394,7 @@ public sealed class OnboardingCaseDto
     [JsonPropertyName("probation_months")] public int ProbationMonths { get; set; } = 3;
     [JsonPropertyName("account_provision_mode")] public string AccountProvisionMode { get; set; } = "auto";
     [JsonPropertyName("preset_roles")] public List<string> PresetRoles { get; set; } = [];
-    [JsonPropertyName("preset_shop_ids")] public List<string> PresetShopIds { get; set; } = [];
+    [JsonPropertyName("preset_shop_ids"), JsonConverter(typeof(FlexibleStringListConverter))] public List<string> PresetShopIds { get; set; } = [];
     [JsonPropertyName("offer_salary")] public OnboardingOfferSalaryDto OfferSalary { get; set; } = new();
     [JsonPropertyName("archive")] public EmployeeArchiveDto Archive { get; set; } = new();
     [JsonPropertyName("contract")] public EmployeeContractDto? Contract { get; set; }
@@ -372,7 +441,7 @@ public sealed class CreateOnboardingCaseRequestDto
     [JsonPropertyName("probation_months")] public int ProbationMonths { get; set; } = 3;
     [JsonPropertyName("account_provision_mode")] public string AccountProvisionMode { get; set; } = "auto";
     [JsonPropertyName("preset_roles")] public List<string> PresetRoles { get; set; } = [];
-    [JsonPropertyName("preset_shop_ids")] public List<string> PresetShopIds { get; set; } = [];
+    [JsonPropertyName("preset_shop_ids"), JsonConverter(typeof(FlexibleStringListConverter))] public List<string> PresetShopIds { get; set; } = [];
     [JsonPropertyName("offer_salary")] public OnboardingOfferSalaryDto OfferSalary { get; set; } = new();
     [JsonPropertyName("remark")] public string? Remark { get; set; }
     [JsonPropertyName("submit_immediately")] public bool SubmitImmediately { get; set; } = true;

@@ -127,6 +127,7 @@ public sealed record TaskFileEntry(
 public sealed class ApprovalBill
 {
     public string Id { get; set; } = "";
+    public string ItemKind { get; set; } = "finance"; // finance | onboarding
     public string Title { get; set; } = "";
     public string Applicant { get; set; } = "";
     public string Amount { get; set; } = "";

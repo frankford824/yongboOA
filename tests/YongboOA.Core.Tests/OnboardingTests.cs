@@ -191,4 +191,153 @@ public sealed class OnboardingTests
             if (File.Exists(tempFile)) File.Delete(tempFile);
         }
     }
+
+    [Fact]
+    public async Task CreateAndUpdateCase_StrictlyMatchOabackHrAllowedWhitelist()
+    {
+        var captured = new List<(HttpMethod Method, string Path, string Body)>();
+        using var api = Client(async req =>
+        {
+            var body = req.Content != null ? await req.Content.ReadAsStringAsync() : "";
+            captured.Add((req.Method, req.RequestUri!.AbsolutePath, body));
+            return Data(new { id = "case-1", case_no = "RZ-20261209-001", status = "provisioning", version = 3 });
+        });
+
+        await api.Onboarding.CreateCaseAsync(new CreateOnboardingCaseRequestDto
+        {
+            CandidateName = "林小雨",
+            Mobile = "13800138000",
+            DepartmentId = 10,
+            DepartmentName = "电商运营部", // 必须被客户端剥离，不能触碰后端 hrAllowed
+            TeamId = 20,
+            TeamName = "天猫组",
+            ManagerId = 30,
+            ManagerName = "王主管",
+            JobTitle = "运营专员",
+            PlannedJoinDate = "2026-12-15",
+            OfferSalary = new OnboardingOfferSalaryDto { RegularBaseCents = 800000, Currency = "CNY", VariableRule = null },
+            SubmitImmediately = true
+        });
+
+        using (var doc = JsonDocument.Parse(captured[0].Body))
+        {
+            var root = doc.RootElement;
+            Assert.False(root.TryGetProperty("department_name", out _));
+            Assert.False(root.TryGetProperty("team_name", out _));
+            Assert.False(root.TryGetProperty("manager_name", out _));
+            var sal = root.GetProperty("offer_salary");
+            Assert.False(sal.TryGetProperty("currency", out _));
+            Assert.Equal("", sal.GetProperty("variable_rule").GetString());
+        }
+
+        // 非草稿态按 section="contract" 更新，绝不传非法字段或锁定条件字段
+        var caseDto = new OnboardingCaseDto
+        {
+            Id = "case-1",
+            Status = OnboardingStatus.Provisioning,
+            Version = 3,
+            CandidateName = "林小雨",
+            Contract = new EmployeeContractDto
+            {
+                Id = "ct-1",
+                LegalEntity = "永箔科技有限公司",
+                ContractType = "fixed_term",
+                StartDate = "2026-12-15",
+                AttachmentNames = ["合同扫描件.pdf"],
+                Version = 1
+            }
+        };
+        await api.Onboarding.UpdateCaseAsync("case-1", caseDto, section: "contract");
+
+        using (var doc = JsonDocument.Parse(captured[1].Body))
+        {
+            var root = doc.RootElement;
+            Assert.Equal(3, root.GetProperty("version").GetInt32());
+            Assert.False(root.TryGetProperty("candidate_name", out _));
+            Assert.False(root.TryGetProperty("id", out _));
+            var ct = root.GetProperty("contract");
+            Assert.False(ct.TryGetProperty("id", out _));
+            Assert.False(ct.TryGetProperty("attachment_names", out _));
+            Assert.Equal("合同扫描件.pdf", ct.GetProperty("attachments")[0].GetString());
+        }
+    }
+
+    [Fact]
+    public async Task ProvisionAccount_SendsVersionAndIntegerImGroupsAndParsesNumericActorIds()
+    {
+        string capturedBody = "";
+        using var api = Client(async req =>
+        {
+            capturedBody = req.Content != null ? await req.Content.ReadAsStringAsync() : "";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"data":{"mode":"auto","user_id":512,"username":"linxiaoyu","employee_no":1090,"one_time_password":"TempPassword123","assigned_roles":["operator"],"assigned_shop_ids":[101,"202"],"assigned_im_groups":[11,22],"provisioned_by":7,"provisioned_at":"2026-12-09T07:00:00Z"}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            };
+        });
+
+        var res = await api.Onboarding.ProvisionAccountAsync("case-1", new AccountProvisionRequestDto
+        {
+            Version = 4,
+            Mode = "auto",
+            Roles = ["operator"],
+            ShopIds = ["101"],
+            ImGroups = ["11", "22", "invalid"]
+        });
+
+        using (var doc = JsonDocument.Parse(capturedBody))
+        {
+            Assert.Equal(4, doc.RootElement.GetProperty("version").GetInt32());
+            var groups = doc.RootElement.GetProperty("im_groups");
+            Assert.Equal(2, groups.GetArrayLength());
+            Assert.Equal(JsonValueKind.Number, groups[0].ValueKind);
+            Assert.Equal(11, groups[0].GetInt64());
+        }
+
+        Assert.Equal("7", res.ProvisionedBy);
+        Assert.Equal(["101", "202"], res.AssignedShopIds);
+        Assert.Equal(["11", "22"], res.AssignedImGroups);
+    }
+
+    [Fact]
+    public async Task SessionLogin_DetectsMustChangePasswordWithoutCallingAuthMeAndRotatesPassword()
+    {
+        var paths = new List<(HttpMethod Method, string Path, string Body)>();
+        using var api = Client(async req =>
+        {
+            var body = req.Content != null ? await req.Content.ReadAsStringAsync() : "";
+            paths.Add((req.Method, req.RequestUri!.AbsolutePath, body));
+
+            if (req.RequestUri.AbsolutePath == "/v1/auth/login")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"data":{"user":{"id":512,"username":"linxiaoyu","display_name":"林小雨","must_change_password":true},"session":{"session_id":"s1","token":"t1"}}}""",
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }
+            if (req.Method == HttpMethod.Put && req.RequestUri.AbsolutePath == "/v1/auth/password")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"data":{"message":"ok"}}""", Encoding.UTF8, "application/json") };
+
+            return new HttpResponseMessage(HttpStatusCode.Forbidden);
+        });
+
+        var mce = await Assert.ThrowsAsync<MustChangePasswordException>(() => api.Session.LoginAsync("linxiaoyu", "TempPass123"));
+        Assert.Equal("linxiaoyu", mce.Username);
+        Assert.Equal("林小雨", mce.DisplayName);
+        Assert.Single(paths); // 绝不能在 must_change_password=true 时去调 /v1/auth/me
+
+        await api.Session.ChangePasswordAsync("TempPass123", "NewStrongPass999");
+        Assert.Equal(2, paths.Count);
+        Assert.Equal(HttpMethod.Put, paths[1].Method);
+        Assert.Equal("/v1/auth/password", paths[1].Path);
+        using var bodyDoc = JsonDocument.Parse(paths[1].Body);
+        Assert.Equal("TempPass123", bodyDoc.RootElement.GetProperty("old_password").GetString());
+        Assert.Equal("NewStrongPass999", bodyDoc.RootElement.GetProperty("new_password").GetString());
+        Assert.Equal("NewStrongPass999", bodyDoc.RootElement.GetProperty("confirm").GetString());
+    }
 }
