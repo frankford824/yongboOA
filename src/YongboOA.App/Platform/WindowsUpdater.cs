@@ -302,7 +302,7 @@ public sealed partial class WindowsUpdater : ObservableObject, IDisposable
             var baseUrl = new Uri(manifestUrl, ".");
 
             WriteLog($"Install start: target=v{manifest.Version} (build {manifest.Build}, force={manifest.ForceUpdate}), file={manifest.File}, channel={VelopackChannel}");
-            SetState(phase: UpdatePhaseKind.Downloading, progress: 0, status: "正在连接高速更新通道…", clearError: true);
+            SetState(phase: UpdatePhaseKind.Downloading, progress: 0, status: "正在准备更新…", clearError: true);
 
             // 1. 优先尝试 Velopack 增量热更新（独立渠道 releases.win-x64.json，仅下载 delta 补丁包）
             if (await TryInstallWithVelopackAsync(baseUrl, manifest, ct))
@@ -339,21 +339,21 @@ public sealed partial class WindowsUpdater : ObservableObject, IDisposable
                 return false;
             }
 
-            SetState(status: "正在检查增量补丁包…");
+            SetState(status: "正在获取更新信息…");
             var info = await mgr.CheckForUpdatesAsync();
             ct.ThrowIfCancellationRequested();
 
             if (info == null)
             {
                 WriteLog("Velopack CheckForUpdatesAsync returned null; falling back to verified Setup installer.");
-                SetState(progress: 0, status: "正在切换为完整安装包下载…");
+                SetState(progress: 0, status: "正在下载更新…");
                 return false;
             }
 
             WriteLog($"Velopack found target={info.TargetFullRelease.Version}, deltas={info.DeltasToTarget.Length}");
             var lastReportedPercent = -1;
             var lastReportTicks = 0L;
-            var label = info.DeltasToTarget.Length > 0 ? "正在下载增量热更新包…" : "正在下载更新包…";
+            var label = "正在下载更新…";
             SetState(progress: 0, status: label);
 
             await mgr.DownloadUpdatesAsync(info, progress =>
@@ -368,8 +368,8 @@ public sealed partial class WindowsUpdater : ObservableObject, IDisposable
             }, ct);
 
             ct.ThrowIfCancellationRequested();
-            SetState(phase: UpdatePhaseKind.Verifying, progress: 1.0, status: "正在校验更新包完整性…");
-            SetState(phase: UpdatePhaseKind.Installing, status: "正在应用热更新并重启永箔工作台…");
+            SetState(phase: UpdatePhaseKind.Verifying, progress: 1.0, status: "正在校验更新文件…");
+            SetState(phase: UpdatePhaseKind.Installing, status: "正在安装并重启永箔工作台…");
             WriteLog("Calling Velopack ApplyUpdatesAndRestart...");
             mgr.ApplyUpdatesAndRestart(info);
             return true;
@@ -381,7 +381,7 @@ public sealed partial class WindowsUpdater : ObservableObject, IDisposable
         catch (Exception ex)
         {
             WriteLog($"Velopack update path failed, falling back to Setup.exe: {ex.GetType().Name}: {ex.Message}");
-            SetState(phase: UpdatePhaseKind.Downloading, progress: 0, status: "增量通道不可用，正在自动下载完整安装包…");
+            SetState(phase: UpdatePhaseKind.Downloading, progress: 0, status: "正在下载更新…");
             return false;
         }
     }
@@ -441,19 +441,19 @@ public sealed partial class WindowsUpdater : ObservableObject, IDisposable
             }
 
             ct.ThrowIfCancellationRequested();
-            SetState(phase: UpdatePhaseKind.Verifying, progress: 1.0, status: "正在校验数字签名与 SHA-256…");
+            SetState(phase: UpdatePhaseKind.Verifying, progress: 1.0, status: "正在校验更新文件…");
 
             if (manifest.Size > 0 && downloaded != manifest.Size)
-                throw UpdateException.BadPackage($"安装包体积不符（实际 {downloaded} 字节，预期 {manifest.Size} 字节）");
+                throw UpdateException.BadPackage("更新文件不完整，请重试");
 
             if (!string.IsNullOrEmpty(manifest.Sha256))
             {
                 var actualHash = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
                 if (!string.Equals(actualHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw UpdateException.BadPackage("安装包 SHA-256 校验未通过，已中止安装");
+                    throw UpdateException.BadPackage("更新文件安全校验未通过，已停止安装");
             }
 
-            SetState(phase: UpdatePhaseKind.Installing, status: "校验通过，正在原地覆盖升级并重启…");
+            SetState(phase: UpdatePhaseKind.Installing, status: "正在安装更新并重启…");
 
             // 若当前运行于 Velopack 安装目录（<installRoot>\current\YongboOA.exe），保留原安装目录原地覆盖升级
             var installRoot = TryDetectVelopackInstallRoot();

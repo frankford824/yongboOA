@@ -41,7 +41,7 @@ public sealed class UpdateException : Exception
     public UpdateException(UpdateErrorKind kind, string message) : base(message) => Kind = kind;
 
     public static UpdateException NotConfigured() => new(UpdateErrorKind.NotConfigured, "当前版本未配置更新服务器");
-    public static UpdateException BadSignature() => new(UpdateErrorKind.BadSignature, "更新清单的 Ed25519 数字签名校验未通过，已拒绝加载（可能被篡改或网络被劫持）");
+    public static UpdateException BadSignature() => new(UpdateErrorKind.BadSignature, "更新信息安全校验未通过，请稍后重试或联系管理员");
     public static UpdateException BadPackage(string reason) => new(UpdateErrorKind.BadPackage, $"更新包校验未通过：{reason}");
     public static UpdateException Network(string reason) => new(UpdateErrorKind.Network, reason);
 }

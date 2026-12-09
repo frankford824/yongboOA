@@ -307,13 +307,13 @@ public sealed class SettingsWindow : Window
 
         sp.Children.Add(SectionCard("系统托盘与通知", p, card =>
         {
-            card.Children.Add(ToggleRow("关闭主窗口时最小化到系统托盘常驻（上传队列继续运行）", s.MinimizeToTrayOnClose, v => s.MinimizeToTrayOnClose = v));
-            card.Children.Add(ToggleRow("上传完成或有新审稿提醒时发送 Windows 系统通知", s.SystemNotificationsEnabled, v => s.SystemNotificationsEnabled = v));
-            card.Children.Add(ToggleRow("后台自动检查热更新（发现新版本时在状态栏提示）", s.AutoCheckUpdates, v => _updater.AutoCheck = v));
+            card.Children.Add(ToggleRow("关闭主窗口时最小化到系统托盘（上传与消息提醒继续运行）", s.MinimizeToTrayOnClose, v => s.MinimizeToTrayOnClose = v));
+            card.Children.Add(ToggleRow("上传完成或有新审稿提醒时发送系统通知", s.SystemNotificationsEnabled, v => s.SystemNotificationsEnabled = v));
+            card.Children.Add(ToggleRow("自动检查软件更新", s.AutoCheckUpdates, v => _updater.AutoCheck = v));
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             btnRow.Children.Add(UiHelpers.QuietButton("发送测试通知", p, 12, false, _onTestNotifyRequested));
-            btnRow.Children.Add(UiHelpers.QuietButton("立即检查更新", p, 12, false, () => { Close(); _updater.CheckFromUser(); }));
+            btnRow.Children.Add(UiHelpers.QuietButton("检查更新", p, 12, false, () => { Close(); _updater.CheckFromUser(); }));
             btnRow.Children.Add(UiHelpers.DangerButton("收起工作台", p, 12, () => { Close(); _onConcealRequested(); }));
             card.Children.Add(btnRow);
         }));
@@ -358,36 +358,27 @@ public sealed class SettingsWindow : Window
         var brandRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
         brandRow.Children.Add(UiHelpers.BrandMark(46));
         var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-        col.Children.Add(new TextBlock { Text = "永箔工作台 for Windows", FontSize = 17, FontWeight = FontWeights.Bold, Foreground = UiHelpers.Brush(p.Fg) });
-        col.Children.Add(new TextBlock { Text = $"版本 v{WindowsUpdater.CurrentVersion}（build {WindowsUpdater.CurrentBuild}） · 原生 WinUI 3 (.NET 10) 桌面客户端", FontSize = 12, Foreground = UiHelpers.Brush(p.Sub) });
+        col.Children.Add(new TextBlock { Text = "永箔工作台", FontSize = 17, FontWeight = FontWeights.Bold, Foreground = UiHelpers.Brush(p.Fg) });
+        col.Children.Add(new TextBlock { Text = $"版本 v{WindowsUpdater.CurrentVersion}", FontSize = 12, Foreground = UiHelpers.Brush(p.Sub) });
         brandRow.Children.Add(col);
         sp.Children.Add(UiHelpers.Card(brandRow, p));
 
-        sp.Children.Add(SectionCard("软件热更新（Ed25519 签名 + 增量差分通道）", p, card =>
+        sp.Children.Add(SectionCard("软件更新", p, card =>
         {
             var statusText = _updater.HasUpdate && _updater.Manifest != null
-                ? $"发现新版本 v{_updater.Manifest.Version}（build {_updater.Manifest.Build}）{(_updater.IsForceUpdate ? " · 强制更新" : "")}"
-                : _updater.LastChecked.HasValue
-                    ? $"已是最新版本 · 上次检查：{_updater.LastChecked.Value:HH:mm:ss}"
-                    : "已开启安全增量热更新通道";
+                ? $"发现新版本 v{_updater.Manifest.Version}{(_updater.IsForceUpdate ? "（必须升级）" : "")}"
+                : "当前已是最新版本";
             card.Children.Add(SettingRow(
                 statusText,
-                UiHelpers.PrimaryButton(_updater.HasUpdate ? "查看更新" : "检查更新", p, 12, () =>
+                UiHelpers.PrimaryButton(_updater.HasUpdate ? "立即更新" : "检查更新", p, 12, () =>
                 {
                     Close();
                     _updater.CheckFromUser();
                 }),
                 p));
-            card.Children.Add(new TextBlock
-            {
-                Text = "安装版支持 Velopack 增量补丁无感重启升级，便携版自动回退至已验签安装包原地覆盖升级。",
-                FontSize = 11.5,
-                Foreground = UiHelpers.Brush(p.Muted),
-                TextWrapping = TextWrapping.Wrap
-            });
         }));
 
-        sp.Children.Add(SectionCard("Windows 快捷方式", p, card =>
+        sp.Children.Add(SectionCard("快捷方式", p, card =>
         {
             var hasDesktop = File.Exists(Win32WindowHelper.DesktopShortcutPath);
             var hasStart = File.Exists(Win32WindowHelper.StartMenuShortcutPath);
@@ -407,14 +398,11 @@ public sealed class SettingsWindow : Window
             }), p));
         }));
 
-        sp.Children.Add(SectionCard("运行环境与本地目录", p, card =>
+        sp.Children.Add(SectionCard("故障排查", p, card =>
         {
-            card.Children.Add(SettingRow("操作系统", new TextBlock { Text = Environment.OSVersion.VersionString, FontSize = 12, Foreground = UiHelpers.Brush(p.Sub) }, p));
-            card.Children.Add(SettingRow("数据目录", new TextBlock { Text = AppPaths.DataDirectory, FontSize = 11.5, FontFamily = FontCatalog.MonospaceFont, Foreground = UiHelpers.Brush(p.Sub) }, p));
-
-            var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
-            acts.Children.Add(UiHelpers.QuietButton("打开数据目录", p, 12, false, () => Win32WindowHelper.RevealInExplorer(AppPaths.DataDirectory)));
-            acts.Children.Add(UiHelpers.QuietButton("打开崩溃日志", p, 12, false, () =>
+            var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            acts.Children.Add(UiHelpers.QuietButton("打开本地目录", p, 12, false, () => Win32WindowHelper.RevealInExplorer(AppPaths.DataDirectory)));
+            acts.Children.Add(UiHelpers.QuietButton("查看运行日志", p, 12, false, () =>
             {
                 try { Directory.CreateDirectory(CrashLogger.LogDir); } catch { }
                 Win32WindowHelper.RevealInExplorer(File.Exists(CrashLogger.LogFile) ? CrashLogger.LogFile : CrashLogger.LogDir);

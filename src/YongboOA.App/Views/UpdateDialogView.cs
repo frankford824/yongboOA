@@ -118,14 +118,14 @@ public sealed class UpdateDialogView : Grid
         var tCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         tCol.Children.Add(new TextBlock
         {
-            Text = forced ? "永箔工作台 · 强制更新" : "永箔工作台软件更新",
+            Text = forced ? "永箔工作台 · 必须升级" : "永箔工作台 · 软件更新",
             FontSize = 16,
             FontWeight = FontWeights.Bold,
             Foreground = UiHelpers.Brush(p.Fg)
         });
         tCol.Children.Add(new TextBlock
         {
-            Text = $"当前版本：v{WindowsUpdater.CurrentVersion}（build {WindowsUpdater.CurrentBuild}）",
+            Text = $"当前版本：v{WindowsUpdater.CurrentVersion}",
             FontSize = 11.5,
             Foreground = UiHelpers.Brush(p.Muted)
         });
@@ -167,7 +167,7 @@ public sealed class UpdateDialogView : Grid
                     Children =
                     {
                         new ProgressRing { Width = 18, Height = 18, IsActive = true },
-                        new TextBlock { Text = "正在校验数字签名并检查新版本…", FontSize = 13, Foreground = UiHelpers.Brush(p.Fg), VerticalAlignment = VerticalAlignment.Center }
+                        new TextBlock { Text = "正在检查新版本…", FontSize = 13, Foreground = UiHelpers.Brush(p.Fg), VerticalAlignment = VerticalAlignment.Center }
                     }
                 });
                 break;
@@ -189,14 +189,14 @@ public sealed class UpdateDialogView : Grid
                 var m = _updater.Manifest;
                 _body.Children.Add(new TextBlock
                 {
-                    Text = $"发现新版本 v{m.Version}（build {m.Build}）",
+                    Text = $"发现新版本 v{m.Version}",
                     FontSize = 14.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = UiHelpers.Brush(p.Fg)
                 });
                 _body.Children.Add(new TextBlock
                 {
-                    Text = $"发布日期：{m.PublishedAt ?? "-"} · 完整包：{m.Size / 1048576.0:F1} MB（安装版自动优先增量热更新）",
+                    Text = $"发布日期：{m.PublishedAt ?? "-"}",
                     FontSize = 11.5,
                     Foreground = UiHelpers.Brush(p.Muted),
                     TextWrapping = TextWrapping.Wrap
@@ -233,7 +233,7 @@ public sealed class UpdateDialogView : Grid
                 else
                     btns.Children.Add(UiHelpers.QuietButton("稍后", p, 12.5, false, _onClose));
 
-                btns.Children.Add(UiHelpers.PrimaryButton(forced ? "立即热更新" : "下载并更新", p, 12.5, () => _updater.Install()));
+                btns.Children.Add(UiHelpers.PrimaryButton("立即更新", p, 12.5, () => _updater.Install()));
                 _body.Children.Add(btns);
                 break;
 
@@ -253,7 +253,7 @@ public sealed class UpdateDialogView : Grid
                 {
                     _body.Children.Add(new TextBlock
                     {
-                        Text = "正在执行强制热更新，完成后将自动重启，请勿关闭窗口…",
+                        Text = "正在更新，完成后将自动重启，请勿关闭窗口…",
                         FontSize = 11.5,
                         Foreground = UiHelpers.Brush(p.Muted)
                     });
@@ -268,7 +268,7 @@ public sealed class UpdateDialogView : Grid
                     Children =
                     {
                         new ProgressRing { Width = 18, Height = 18, IsActive = true },
-                        new TextBlock { Text = _updater.StatusMessage ?? "正在校验数字签名与 SHA-256…", FontSize = 13, Foreground = UiHelpers.Brush(p.Fg), VerticalAlignment = VerticalAlignment.Center }
+                        new TextBlock { Text = _updater.StatusMessage ?? "正在校验更新文件…", FontSize = 13, Foreground = UiHelpers.Brush(p.Fg), VerticalAlignment = VerticalAlignment.Center }
                     }
                 });
                 break;
