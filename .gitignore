@@ -21,6 +21,7 @@ packages/
 # Local secrets / runtime data / temp preview screenshots
 *.dat
 *.env
+!scripts/version.env
 .env*
 auth_landing_preview.png
 cua-*.png

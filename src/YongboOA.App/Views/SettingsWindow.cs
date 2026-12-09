@@ -20,6 +20,7 @@ public sealed class SettingsWindow : Window
     private const int DefaultLogicalHeight = 620;
 
     private readonly WorkspaceStore _store;
+    private readonly WindowsUpdater _updater;
     private readonly Action _onConcealRequested;
     private readonly Action _onTestNotifyRequested;
     private readonly Grid _root = new();
@@ -29,9 +30,10 @@ public sealed class SettingsWindow : Window
     private SettingsTab _activeTab;
     private bool _isClosed;
 
-    public SettingsWindow(WorkspaceStore store, SettingsTab initialTab, AppWindow? ownerAppWindow, Action onConcealRequested, Action onTestNotifyRequested)
+    public SettingsWindow(WorkspaceStore store, WindowsUpdater updater, SettingsTab initialTab, AppWindow? ownerAppWindow, Action onConcealRequested, Action onTestNotifyRequested)
     {
         _store = store;
+        _updater = updater;
         _activeTab = initialTab;
         _onConcealRequested = onConcealRequested;
         _onTestNotifyRequested = onTestNotifyRequested;
@@ -307,9 +309,11 @@ public sealed class SettingsWindow : Window
         {
             card.Children.Add(ToggleRow("关闭主窗口时最小化到系统托盘常驻（上传队列继续运行）", s.MinimizeToTrayOnClose, v => s.MinimizeToTrayOnClose = v));
             card.Children.Add(ToggleRow("上传完成或有新审稿提醒时发送 Windows 系统通知", s.SystemNotificationsEnabled, v => s.SystemNotificationsEnabled = v));
+            card.Children.Add(ToggleRow("后台自动检查热更新（发现新版本时在状态栏提示）", s.AutoCheckUpdates, v => _updater.AutoCheck = v));
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             btnRow.Children.Add(UiHelpers.QuietButton("发送测试通知", p, 12, false, _onTestNotifyRequested));
+            btnRow.Children.Add(UiHelpers.QuietButton("立即检查更新", p, 12, false, () => { Close(); _updater.CheckFromUser(); }));
             btnRow.Children.Add(UiHelpers.DangerButton("收起工作台", p, 12, () => { Close(); _onConcealRequested(); }));
             card.Children.Add(btnRow);
         }));
@@ -355,9 +359,33 @@ public sealed class SettingsWindow : Window
         brandRow.Children.Add(UiHelpers.BrandMark(46));
         var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         col.Children.Add(new TextBlock { Text = "永箔工作台 for Windows", FontSize = 17, FontWeight = FontWeights.Bold, Foreground = UiHelpers.Brush(p.Fg) });
-        col.Children.Add(new TextBlock { Text = "版本 1.0.0 · 原生 WinUI 3 (.NET 10) 桌面客户端", FontSize = 12, Foreground = UiHelpers.Brush(p.Sub) });
+        col.Children.Add(new TextBlock { Text = $"版本 v{WindowsUpdater.CurrentVersion}（build {WindowsUpdater.CurrentBuild}） · 原生 WinUI 3 (.NET 10) 桌面客户端", FontSize = 12, Foreground = UiHelpers.Brush(p.Sub) });
         brandRow.Children.Add(col);
         sp.Children.Add(UiHelpers.Card(brandRow, p));
+
+        sp.Children.Add(SectionCard("软件热更新（Ed25519 签名 + 增量差分通道）", p, card =>
+        {
+            var statusText = _updater.HasUpdate && _updater.Manifest != null
+                ? $"发现新版本 v{_updater.Manifest.Version}（build {_updater.Manifest.Build}）{(_updater.IsForceUpdate ? " · 强制更新" : "")}"
+                : _updater.LastChecked.HasValue
+                    ? $"已是最新版本 · 上次检查：{_updater.LastChecked.Value:HH:mm:ss}"
+                    : "已开启安全增量热更新通道";
+            card.Children.Add(SettingRow(
+                statusText,
+                UiHelpers.PrimaryButton(_updater.HasUpdate ? "查看更新" : "检查更新", p, 12, () =>
+                {
+                    Close();
+                    _updater.CheckFromUser();
+                }),
+                p));
+            card.Children.Add(new TextBlock
+            {
+                Text = "安装版支持 Velopack 增量补丁无感重启升级，便携版自动回退至已验签安装包原地覆盖升级。",
+                FontSize = 11.5,
+                Foreground = UiHelpers.Brush(p.Muted),
+                TextWrapping = TextWrapping.Wrap
+            });
+        }));
 
         sp.Children.Add(SectionCard("Windows 快捷方式", p, card =>
         {

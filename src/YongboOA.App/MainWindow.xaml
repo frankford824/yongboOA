@@ -98,5 +98,8 @@
 
         <!-- 顶层浮层：命令面板 / 灯箱 / 快捷键 / 账号切换 / 窗口收起 / Toast -->
         <ContentControl x:Name="OverlaysHost" Grid.Row="0" Grid.RowSpan="3" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+
+        <!-- 最高层级软件更新弹窗（含强制热更新全屏遮罩） -->
+        <ContentControl x:Name="UpdateOverlayHost" Grid.Row="0" Grid.RowSpan="3" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Visibility="Collapsed" />
     </Grid>
 </Window>

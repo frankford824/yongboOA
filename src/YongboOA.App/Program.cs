@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using Velopack;
 using YongboOA.Core.Models;
 
 namespace YongboOA.App;
@@ -37,6 +38,9 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // Velopack 安装/卸载/热更新重启生命周期钩子必须在最前执行（对齐 CHH Verge）
+        try { VelopackApp.Build().Run(); } catch { }
+
         LaunchOptions = LaunchOptions.Parse(args);
 
         // WinUI 3 桌面应用单实例检测（参考 CHH Verge）

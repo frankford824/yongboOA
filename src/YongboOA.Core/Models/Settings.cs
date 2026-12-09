@@ -18,8 +18,9 @@ public sealed partial class AppSettings : ObservableObject
     [ObservableProperty] private AppFont _font = AppFont.Hei;
     [ObservableProperty] private int _uiScalePercent = 100;
     [ObservableProperty] private RenderPerformanceMode _renderMode = RenderPerformanceMode.Auto;
-    [ObservableProperty] private bool _minimizeToTrayOnClose = false;
+    [ObservableProperty] private bool _minimizeToTrayOnClose = true;
     [ObservableProperty] private bool _systemNotificationsEnabled = true;
+    [ObservableProperty] private bool _autoCheckUpdates = true;
     [ObservableProperty] private double _sidebarWidth = 220;
     [ObservableProperty] private double _queueWidth = 300;
     [ObservableProperty] private string _currentUserName = "未登录";
@@ -84,6 +85,7 @@ public sealed partial class AppSettings : ObservableObject
 
     partial void OnMinimizeToTrayOnCloseChanged(bool value) => SaveValue("oa.tray.minimizeOnClose", value);
     partial void OnSystemNotificationsEnabledChanged(bool value) => SaveValue("oa.notifications", value);
+    partial void OnAutoCheckUpdatesChanged(bool value) => SaveValue("oa.update.autoCheck", value);
     partial void OnSidebarWidthChanged(double value) => SaveValue("oa.layout.sidebarWidth", Math.Clamp(value, 180, 300));
     partial void OnQueueWidthChanged(double value) => SaveValue("oa.layout.queueWidth", Math.Clamp(value, 240, 460));
     partial void OnApiBaseUrlChanged(string value) => SaveValue("oa.api.baseUrl", value);
@@ -109,8 +111,9 @@ public sealed partial class AppSettings : ObservableObject
             Font = ParseEnum(GetRawString("oa.font"), AppFont.Hei);
             RenderMode = ParseEnum(GetRawString("oa.render.mode"), RenderPerformanceMode.Auto);
             UiScalePercent = Math.Clamp(GetInt("oa.scale", 100), 85, 125);
-            MinimizeToTrayOnClose = GetBool("oa.tray.minimizeOnClose", false);
+            MinimizeToTrayOnClose = GetBool("oa.tray.minimizeOnClose", true);
             SystemNotificationsEnabled = GetBool("oa.notifications", true);
+            AutoCheckUpdates = GetBool("oa.update.autoCheck", true);
             SidebarWidth = Math.Clamp(GetDouble("oa.layout.sidebarWidth", 220), 180, 300);
             QueueWidth = Math.Clamp(GetDouble("oa.layout.queueWidth", 300), 240, 460);
             ApiBaseUrl = string.IsNullOrWhiteSpace(GetRawString("oa.api.baseUrl"))

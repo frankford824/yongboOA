@@ -44,7 +44,7 @@ public partial class App : Application
             AppInstance.GetCurrent().Activated += (_, _) =>
             {
                 UiDispatch.Enqueue(mainDq, "AppInstance.Activated", () =>
-                    Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(MainWindow)));
+                    MainWindow.RestoreFromTray());
             };
         }
         catch { }

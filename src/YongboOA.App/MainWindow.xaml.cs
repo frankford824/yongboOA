@@ -31,12 +31,14 @@ public sealed partial class MainWindow : Window
     private readonly Win32WindowHelper.MinSizeConstraint _minSize;
     private readonly WindowsNotifier _notifier;
     private readonly SystemTrayHelper _tray;
+    private readonly WindowsUpdater _updater;
     private readonly SidebarView _sidebarView;
     private readonly TabStripView _tabStripView;
     private readonly OverlaysLayerView _overlaysView;
     private readonly Flyout _appearanceFlyout = new();
     private SettingsWindow? _settingsWindow;
     private bool _forceExit;
+    private bool _hasShownTrayHint;
     private bool _autoHideSidebar;
     private bool _inSizeChanged;
     private bool _sidebarCurrentlyHidden;
@@ -80,6 +82,28 @@ public sealed partial class MainWindow : Window
         _appearanceFlyout.Closed += (_, _) => _appearanceFlyout.Content = null;
         AppearanceBtn.Flyout = _appearanceFlyout;
 
+        _notifier = new WindowsNotifier(action =>
+        {
+            UiDispatch.Enqueue(_dq, "Notifier.Click", () =>
+            {
+                _tray?.RestoreFromTray();
+                _store.IsConcealed = false;
+                Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(this));
+                if (_store.IsLiveConnected)
+                    _store.OpenModule(action == "tasks" ? OaModule.Tasks : OaModule.Inbox);
+            });
+        });
+
+        _updater = new WindowsUpdater(_store.Settings, action => UiDispatch.Enqueue(_dq, "Updater.Ui", action));
+        _updater.PropertyChanged += OnUpdaterPropertyChanged;
+        _updater.ForceUpdateDetected += manifest =>
+        {
+            var reason = string.IsNullOrWhiteSpace(manifest.ForceReason) ? "管理员已推送强制热更新，请立即升级。" : manifest.ForceReason!;
+            _notifier.ShowNotice($"永箔工作台需强制升级至 v{manifest.Version}", reason, "inbox");
+            RestoreFromTray();
+            SyncUpdateOverlay();
+        };
+
         _tray = new SystemTrayHelper(
             Win32WindowHelper.GetHwnd(this),
             onToggleVisibility: () => UiDispatch.Enqueue(_dq, "Tray.Toggle", () =>
@@ -93,19 +117,12 @@ public sealed partial class MainWindow : Window
             {
                 _forceExit = true;
                 Close();
-            }));
-
-        _notifier = new WindowsNotifier(action =>
-        {
-            UiDispatch.Enqueue(_dq, "Notifier.Click", () =>
+            }),
+            onCheckUpdate: () => UiDispatch.Enqueue(_dq, "Tray.CheckUpdate", () =>
             {
-                _tray?.RestoreFromTray();
-                _store.IsConcealed = false;
-                Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(this));
-                if (_store.IsLiveConnected)
-                    _store.OpenModule(action == "tasks" ? OaModule.Tasks : OaModule.Inbox);
-            });
-        });
+                RestoreFromTray();
+                _updater.CheckFromUser();
+            }));
 
         _store.TabsChanged += OnTabsChanged;
         _store.ModuleDataChanged += OnModuleDataChanged;
@@ -138,6 +155,7 @@ public sealed partial class MainWindow : Window
                 UiDispatch.Enqueue(_dq, "MainWindow.DisplayProfile", () =>
                 {
                     ApplyDisplayAndRenderProfile();
+                    _badge.RefreshForDpi(Win32WindowHelper.GetHwnd(this));
                     if (args.DidSizeChange || args.DidPresenterChange)
                         UpdateTitleBarDragRegions();
                 });
@@ -145,15 +163,22 @@ public sealed partial class MainWindow : Window
 
         AppWindow.Closing += (_, args) =>
         {
-            if (!_forceExit && _store.Settings.MinimizeToTrayOnClose)
+            if (!_forceExit && _store.Settings.MinimizeToTrayOnClose && !(_updater.IsForceUpdate && _updater.IsSheetPresented))
             {
                 args.Cancel = true;
                 _tray.HideToTray();
+                if (!_hasShownTrayHint)
+                {
+                    _hasShownTrayHint = true;
+                    _notifier.ShowNotice("永箔工作台已收起到系统托盘", "上传队列与未读提醒仍在后台运行，单击托盘图标可随时回到主窗口。", "inbox");
+                }
             }
         };
 
         Closed += (_, _) =>
         {
+            _updater.PropertyChanged -= OnUpdaterPropertyChanged;
+            _updater.Dispose();
             _store.Dispose();
             Win32WindowHelper.SaveWindowBounds(AppWindow);
             _tray.Dispose();
@@ -166,6 +191,47 @@ public sealed partial class MainWindow : Window
         ApplyGlobalTheme();
         SyncAuthStage(animate: false);
         _store.AttachDispatcher(_dq);
+        _updater.Start();
+    }
+
+    public void RestoreFromTray()
+    {
+        _tray.RestoreFromTray();
+        Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(this));
+    }
+
+    private void OnUpdaterPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        => UiDispatch.Run(_dq, "MainWindow.UpdaterChanged", () =>
+        {
+            if (e.PropertyName is nameof(WindowsUpdater.IsSheetPresented) or nameof(WindowsUpdater.IsForceUpdate))
+                SyncUpdateOverlay();
+            if (e.PropertyName is nameof(WindowsUpdater.HasUpdate) or nameof(WindowsUpdater.Manifest) or nameof(WindowsUpdater.Phase) or nameof(WindowsUpdater.IsForceUpdate))
+                RebuildFooter();
+        });
+
+    private void SyncUpdateOverlay()
+    {
+        if (_updater.IsSheetPresented)
+        {
+            if (UpdateOverlayHost.Content is not UpdateDialogView)
+            {
+                UpdateOverlayHost.Content = new UpdateDialogView(
+                    _store.Settings,
+                    _updater,
+                    onClose: () => _updater.DismissSheet(),
+                    onForceExit: () =>
+                    {
+                        _forceExit = true;
+                        Close();
+                    });
+            }
+            UpdateOverlayHost.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            UpdateOverlayHost.Visibility = Visibility.Collapsed;
+            UpdateOverlayHost.Content = null;
+        }
     }
 
     private void OnTabsChanged() => UiDispatch.Run(_dq, "MainWindow.TabsChanged", () =>
@@ -487,6 +553,23 @@ public sealed partial class MainWindow : Window
                 () => _store.OpenModule(OaModule.Assets)));
         }
 
+        if (_updater.HasUpdate && _updater.Manifest != null)
+        {
+            var updText = _updater.IsForceUpdate
+                ? $"必须升级 v{_updater.Manifest.Version}"
+                : $"发现新版本 v{_updater.Manifest.Version}";
+            FooterRight.Children.Add(FooterActionButton(
+                updText,
+                _updater.IsForceUpdate ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.AccentFg),
+                () => _updater.PresentAvailableUpdate()));
+        }
+        else
+        {
+            FooterRight.Children.Add(FooterActionButton(
+                $"v{WindowsUpdater.CurrentVersion}",
+                UiHelpers.Brush(p.Muted),
+                () => _updater.CheckFromUser()));
+        }
         FooterRight.Children.Add(FooterActionButton("快捷键", UiHelpers.Brush(p.Sub), () => _store.IsShortcutsOpen = true));
         if (_store.IsLiveConnected)
             FooterRight.Children.Add(FooterActionButton("偏好设置", UiHelpers.Brush(p.Sub), () => _store.OpenSettings(SettingsTab.Workspace)));
@@ -673,6 +756,7 @@ public sealed partial class MainWindow : Window
         {
             _settingsWindow = new SettingsWindow(
                 _store,
+                _updater,
                 tab,
                 AppWindow,
                 onConcealRequested: () => _store.IsConcealed = true,
@@ -696,6 +780,21 @@ public sealed partial class MainWindow : Window
 
     private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (_updater.IsSheetPresented)
+        {
+            if (_updater.IsForceUpdate)
+            {
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == VirtualKey.Escape && _updater.CanDismissSheet)
+            {
+                _updater.DismissSheet();
+                e.Handled = true;
+                return;
+            }
+        }
+
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
         var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
 

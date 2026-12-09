@@ -35,7 +35,8 @@ public sealed class SystemTrayHelper : IDisposable
     private const int CMD_SHOW_HIDE = 1001;
     private const int CMD_TASKS = 1002;
     private const int CMD_INBOX = 1003;
-    private const int CMD_EXIT = 1004;
+    private const int CMD_CHECK_UPDATE = 1004;
+    private const int CMD_EXIT = 1005;
 
     private const nuint SubclassId = 0x59425452; // "YBTR"
 
@@ -43,6 +44,7 @@ public sealed class SystemTrayHelper : IDisposable
     private readonly Action _onToggleVisibility;
     private readonly Action _onOpenTasks;
     private readonly Action _onOpenInbox;
+    private readonly Action? _onCheckUpdate;
     private readonly Action _onExitRequested;
     private readonly SubclassProc _proc;
     private IntPtr _hIcon;
@@ -57,12 +59,14 @@ public sealed class SystemTrayHelper : IDisposable
         Action onToggleVisibility,
         Action onOpenTasks,
         Action onOpenInbox,
-        Action onExitRequested)
+        Action onExitRequested,
+        Action? onCheckUpdate = null)
     {
         _hwnd = hwnd;
         _onToggleVisibility = onToggleVisibility;
         _onOpenTasks = onOpenTasks;
         _onOpenInbox = onOpenInbox;
+        _onCheckUpdate = onCheckUpdate;
         _onExitRequested = onExitRequested;
 
         _proc = WindowProc;
@@ -156,6 +160,8 @@ public sealed class SystemTrayHelper : IDisposable
             AppendMenuW(menu, MF_STRING, CMD_SHOW_HIDE, _isHiddenToTray ? "回到永箔工作台" : "收起到系统托盘");
             AppendMenuW(menu, MF_STRING, CMD_TASKS, "打开任务中心");
             AppendMenuW(menu, MF_STRING, CMD_INBOX, "查看通知");
+            if (_onCheckUpdate != null)
+                AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATE, "检查软件更新");
             AppendMenuW(menu, MF_SEPARATOR, 0, null);
             AppendMenuW(menu, MF_STRING, CMD_EXIT, "退出永箔工作台");
 
@@ -169,6 +175,7 @@ public sealed class SystemTrayHelper : IDisposable
                 case CMD_SHOW_HIDE: _onToggleVisibility(); break;
                 case CMD_TASKS: RestoreFromTray(); _onOpenTasks(); break;
                 case CMD_INBOX: RestoreFromTray(); _onOpenInbox(); break;
+                case CMD_CHECK_UPDATE: RestoreFromTray(); _onCheckUpdate?.Invoke(); break;
                 case CMD_EXIT: _onExitRequested(); break;
             }
         }
