@@ -973,7 +973,7 @@ public static class ApprovalComposeModal
                     mapLeft.Children.Add(mapTextTb);
                     mapLeft.Children.Add(new Border
                     {
-                        CornerRadius = new CornerRadius(999),
+                        CornerRadius = new CornerRadius(5),
                         Padding = new Thickness(7, 1, 7, 1),
                         Background = UiHelpers.Brush(p.AccentSoft),
                         Child = mapBadgeTb
@@ -1083,7 +1083,7 @@ public static class ApprovalComposeModal
                 payMapLeft.Children.Add(payMapText);
                 payMapLeft.Children.Add(new Border
                 {
-                    CornerRadius = new CornerRadius(999),
+                    CornerRadius = new CornerRadius(5),
                     Padding = new Thickness(7, 1.5, 7, 1.5),
                     Background = UiHelpers.Brush(p.AccentSoft),
                     Child = payMapTag

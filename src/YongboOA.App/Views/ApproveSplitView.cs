@@ -290,7 +290,7 @@ public sealed class ApproveSplitView : Grid
             {
                 inner.Children.Add(new Border
                 {
-                    CornerRadius = new CornerRadius(999),
+                    CornerRadius = new CornerRadius(5),
                     Padding = new Thickness(5.5, 0.5, 5.5, 0.5),
                     Background = UiHelpers.Brush(p.Accent),
                     VerticalAlignment = VerticalAlignment.Center,

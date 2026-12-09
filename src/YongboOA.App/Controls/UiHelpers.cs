@@ -182,7 +182,7 @@ public static class UiHelpers
 
     public static Border TonePill(string text, RgbColor color, double fontSize = 10.5) => new()
     {
-        CornerRadius = new CornerRadius(999),
+        CornerRadius = new CornerRadius(5),
         Padding = new Thickness(7, 1.5, 7, 1.5),
         Background = Brush(32, color.R, color.G, color.B),
         BorderBrush = Brush(72, color.R, color.G, color.B),

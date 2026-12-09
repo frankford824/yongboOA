@@ -116,7 +116,7 @@ public sealed partial class PersonnelView
             {
                 content.Children.Add(new Border
                 {
-                    CornerRadius = new CornerRadius(99),
+                    CornerRadius = new CornerRadius(5),
                     Padding = new Thickness(6, 0.5, 6, 0.5),
                     Background = on ? UiHelpers.Brush(p.Accent) : UiHelpers.Brush(p.AccentSoft),
                     Child = new TextBlock
@@ -339,9 +339,9 @@ public sealed partial class PersonnelView
             var btn = new Button
             {
                 Content = content,
-                Padding = new Thickness(10, 4, 10, 4),
+                Padding = new Thickness(11, 4, 11, 4),
                 MinHeight = 28,
-                CornerRadius = new CornerRadius(99),
+                CornerRadius = new CornerRadius(7),
                 Background = on ? UiHelpers.Brush(p.AccentSoft) : new SolidColorBrush(Colors.Transparent),
                 BorderBrush = UiHelpers.Brush(on ? p.AccentLine : p.Line),
                 BorderThickness = new Thickness(1)
@@ -1792,7 +1792,7 @@ public sealed partial class PersonnelView
         };
         return new Border
         {
-            CornerRadius = new CornerRadius(99),
+            CornerRadius = new CornerRadius(5),
             Padding = new Thickness(8, 2, 8, 2),
             Background = UiHelpers.Brush(p.IsDark ? (byte)32 : (byte)22, color.R, color.G, color.B),
             BorderBrush = UiHelpers.Brush(p.IsDark ? (byte)86 : (byte)64, color.R, color.G, color.B),

@@ -811,7 +811,7 @@ public sealed partial class PersonnelView
     {
         var pill = new Border
         {
-            CornerRadius = new CornerRadius(99),
+            CornerRadius = new CornerRadius(5),
             Padding = new Thickness(8, 2, 8, 2),
             Background = pal.IsDark ? UiHelpers.Brush(32, pal.Gold.R, pal.Gold.G, pal.Gold.B) : UiHelpers.Brush(24, pal.Gold.R, pal.Gold.G, pal.Gold.B),
             BorderBrush = UiHelpers.Brush(pal.IsDark ? (byte)96 : (byte)80, pal.Gold.R, pal.Gold.G, pal.Gold.B),
