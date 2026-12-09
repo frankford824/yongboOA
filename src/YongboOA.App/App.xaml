@@ -1,0 +1,20 @@
+<Application
+    x:Class="YongboOA.App.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 永箔品牌默认色板 -->
+            <Color x:Key="BrandRedColor">#DB2938</Color>
+            <Color x:Key="BrandDeepColor">#9E0F1F</Color>
+            <Color x:Key="BrandGoldColor">#9A7840</Color>
+            <SolidColorBrush x:Key="BrandRedBrush" Color="{StaticResource BrandRedColor}" />
+            <SolidColorBrush x:Key="BrandDeepBrush" Color="{StaticResource BrandDeepColor}" />
+            <SolidColorBrush x:Key="SystemAccentColorBrush" Color="{StaticResource BrandRedColor}" />
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

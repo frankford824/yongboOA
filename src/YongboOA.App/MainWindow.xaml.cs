@@ -1,0 +1,715 @@
+using Microsoft.UI;
+using DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue;
+using Microsoft.UI.Input;
+using Microsoft.UI.Text;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.Graphics;
+using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI.Core;
+using WinRT.Interop;
+using YongboOA.App.Controls;
+using YongboOA.App.Platform;
+using YongboOA.App.State;
+using YongboOA.App.Views;
+using YongboOA.Core.Models;
+
+namespace YongboOA.App;
+
+/// <summary>永箔工作台 Windows 主窗口（第二版导航与查数/审批工作区 + 全宽可拖拽标题栏 + 线程安全调度防护）。</summary>
+public sealed partial class MainWindow : Window
+{
+    private readonly WorkspaceStore _store;
+    private readonly DispatcherQueue _dq;
+    private readonly TaskbarBadgeHelper _badge;
+    private readonly Win32WindowHelper.MinSizeConstraint _minSize;
+    private readonly WindowsNotifier _notifier;
+    private readonly SystemTrayHelper _tray;
+    private readonly SidebarView _sidebarView;
+    private readonly TabStripView _tabStripView;
+    private readonly OverlaysLayerView _overlaysView;
+    private readonly Flyout _appearanceFlyout = new();
+    private SettingsWindow? _settingsWindow;
+    private bool _forceExit;
+    private bool _autoHideSidebar;
+    private bool _inSizeChanged;
+    private bool _sidebarCurrentlyHidden;
+    private bool _lastAuthConnected;
+    private string _lastRenderedTabKey = "";
+    private OaModule? _lastRenderedModule;
+
+    public MainWindow(WorkspaceStore store, TaskbarBadgeHelper badge)
+    {
+        _store = store;
+        _badge = badge;
+        _dq = DispatcherQueue.GetForCurrentThread();
+        InitializeComponent();
+
+        Title = "永箔工作台";
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TitleDragArea);
+
+        Win32WindowHelper.SetWindowIcon(AppWindow);
+        Win32WindowHelper.ApplyDefaultOrSavedBounds(this);
+        ApplyDisplayAndRenderProfile();
+        _minSize = Win32WindowHelper.InstallMinSizeConstraint(this);
+
+        FontCatalog.ApplyGlobalResource(_store.Settings.Font);
+
+        _sidebarView = new SidebarView(_store);
+        SidebarHost.Child = _sidebarView;
+
+        _tabStripView = new TabStripView(_store);
+        TabStripHost.Content = _tabStripView;
+
+        _overlaysView = new OverlaysLayerView(_store);
+        OverlaysHost.Content = _overlaysView;
+
+        _appearanceFlyout.Opening += (_, _) =>
+        {
+            var p = _store.Settings.CurrentPalette;
+            _appearanceFlyout.FlyoutPresenterStyle = UiHelpers.BuildFlyoutPresenterStyle(p, padding: 0);
+            _appearanceFlyout.Content = new AppearanceFlyoutView(_store, () => _appearanceFlyout.Hide());
+        };
+        _appearanceFlyout.Closed += (_, _) => _appearanceFlyout.Content = null;
+        AppearanceBtn.Flyout = _appearanceFlyout;
+
+        _tray = new SystemTrayHelper(
+            Win32WindowHelper.GetHwnd(this),
+            onToggleVisibility: () => UiDispatch.Enqueue(_dq, "Tray.Toggle", () =>
+            {
+                if (_tray != null && _tray.IsHiddenToTray) _tray.RestoreFromTray();
+                else _tray?.HideToTray();
+            }),
+            onOpenTasks: () => UiDispatch.Enqueue(_dq, "Tray.OpenTasks", () => _store.OpenModule(OaModule.Tasks)),
+            onOpenInbox: () => UiDispatch.Enqueue(_dq, "Tray.OpenInbox", () => _store.OpenModule(OaModule.Inbox)),
+            onExitRequested: () => UiDispatch.Enqueue(_dq, "Tray.Exit", () =>
+            {
+                _forceExit = true;
+                Close();
+            }));
+
+        _notifier = new WindowsNotifier(action =>
+        {
+            UiDispatch.Enqueue(_dq, "Notifier.Click", () =>
+            {
+                _tray?.RestoreFromTray();
+                _store.IsConcealed = false;
+                Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(this));
+                if (_store.IsLiveConnected)
+                    _store.OpenModule(action == "tasks" ? OaModule.Tasks : OaModule.Inbox);
+            });
+        });
+
+        _store.TabsChanged += OnTabsChanged;
+        _store.ModuleDataChanged += OnModuleDataChanged;
+        _store.ChromeChanged += () => UiDispatch.Run(_dq, "MainWindow.ChromeChanged", () => { RebuildFooter(); UpdateBellState(); });
+        _store.UploadsTicked += () => UiDispatch.Run(_dq, "MainWindow.UploadsTicked", RebuildFooter);
+        _store.PropertyChanged += OnStorePropertyChanged;
+        _store.Settings.PropertyChanged += OnSettingsPropertyChanged;
+        _store.OpenSettingsRequested += OpenOrFocusSettings;
+        _store.LocalFolderPickRequested += () => _ = PickLocalFolderAsync();
+        _store.SystemNotificationRequested += (title, body) => _notifier.ShowNotice(title, body, "inbox");
+        _store.BadgeCountChanged += count => UiDispatch.Run(_dq, "MainWindow.BadgeCount", () =>
+        {
+            _badge.SetBadgeCount(Win32WindowHelper.GetHwnd(this), count);
+            _tray.UpdateTooltip(count > 0 ? $"永箔工作台（{count} 条未读通知）" : "永箔工作台");
+            UpdateBellState();
+        });
+
+        SidebarHost.SizeChanged += (_, e) =>
+        {
+            if (!_store.IsSidebarHidden && !_store.IsFocusMode && !_autoHideSidebar && e.NewSize.Width >= 180 && e.NewSize.Width <= 300)
+                _store.Settings.SidebarWidth = Math.Round(e.NewSize.Width);
+        };
+
+        TitleBarHost.Loaded += (_, _) => UpdateTitleBarDragRegions();
+        AppWindow.Changed += (_, args) =>
+        {
+            if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange)
+                UiDispatch.Enqueue(_dq, "MainWindow.DisplayProfile", () =>
+                {
+                    ApplyDisplayAndRenderProfile();
+                    if (args.DidSizeChange || args.DidPresenterChange)
+                        UpdateTitleBarDragRegions();
+                });
+        };
+
+        AppWindow.Closing += (_, args) =>
+        {
+            if (!_forceExit && _store.Settings.MinimizeToTrayOnClose)
+            {
+                args.Cancel = true;
+                _tray.HideToTray();
+            }
+        };
+
+        Closed += (_, _) =>
+        {
+            _store.Dispose();
+            Win32WindowHelper.SaveWindowBounds(AppWindow);
+            _tray.Dispose();
+            _minSize.Dispose();
+            _badge.Dispose();
+            _notifier.Dispose();
+            try { _settingsWindow?.Close(); } catch { }
+        };
+
+        ApplyGlobalTheme();
+        SyncAuthStage(animate: false);
+        _store.AttachDispatcher(_dq);
+    }
+
+    private void OnTabsChanged() => UiDispatch.Run(_dq, "MainWindow.TabsChanged", () =>
+    {
+        if (_store.IsLiveConnected)
+            SwitchOrRebuildActiveView(forceRecreate: false);
+        UpdateBellState();
+    });
+
+    private void OnModuleDataChanged(OaModule module) => UiDispatch.Run(_dq, "MainWindow.ModuleDataChanged", () =>
+    {
+        if (!_store.IsLiveConnected) return;
+        if (_store.ActiveTab.Module != module) return;
+
+        if (ModuleViewHost.Content is PersonnelView people && module == OaModule.People) { people.Reload(); return; }
+        if (ModuleViewHost.Content is TaskCenterView tv && module == OaModule.Tasks) { tv.RefreshQueueAndDetail(); return; }
+        if (ModuleViewHost.Content is ApproveSplitView apv && module == OaModule.Approve) { apv.RefreshData(); return; }
+        if (ModuleViewHost.Content is OrdersLookupView ov && module == OaModule.Orders) { ov.Rebuild(); return; }
+        if (ModuleViewHost.Content is ReconLookupView rv && module == OaModule.Recon) { rv.Rebuild(); return; }
+        if (ModuleViewHost.Content is SupplyChainView scv && module == OaModule.Goods) { scv.Rebuild(); return; }
+        if (ModuleViewHost.Content is HomeWorkbenchView hv && module == OaModule.Work) { hv.Rebuild(); return; }
+        if (ModuleViewHost.Content is AssetWorkbenchView av && module == OaModule.Assets) { av.Rebuild(); return; }
+        SwitchOrRebuildActiveView(forceRecreate: true, animate: false);
+    });
+
+    private void OnStorePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        => UiDispatch.Run(_dq, "MainWindow.StoreChanged", () =>
+        {
+            if (e.PropertyName == nameof(WorkspaceStore.IsLiveConnected))
+            {
+                SyncAuthStage(animate: true);
+                RebuildFooter();
+                UpdateBellState();
+            }
+            if (e.PropertyName is nameof(WorkspaceStore.IsSidebarHidden) or nameof(WorkspaceStore.IsFocusMode))
+            {
+                UpdatePaneVisibility(animate: true);
+                if (_store.IsLiveConnected && ModuleViewHost.Content is TaskCenterView tv)
+                    tv.Rebuild();
+            }
+            if (e.PropertyName == nameof(WorkspaceStore.Lightbox))
+            {
+                var eff = _store.Lightbox != null
+                    ? ElementTheme.Dark
+                    : (_store.Settings.CurrentPalette.IsDark ? ElementTheme.Dark : ElementTheme.Light);
+                Win32WindowHelper.SyncTitleBarTheme(AppWindow, eff, Win32WindowHelper.GetHwnd(this));
+            }
+            if (e.PropertyName == nameof(WorkspaceStore.IsRefreshingLive))
+            {
+                RebuildFooter();
+            }
+        });
+
+    private void OnSettingsPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        => UiDispatch.Run(_dq, "MainWindow.SettingsChanged", () =>
+        {
+            if (e.PropertyName is nameof(AppSettings.Accent) or nameof(AppSettings.Skin) or nameof(AppSettings.Font) or nameof(AppSettings.UiScalePercent))
+            {
+                ApplyGlobalTheme();
+                if (_store.IsLiveConnected) SwitchOrRebuildActiveView(forceRecreate: true, animate: false);
+                _settingsWindow?.ApplyGlobalTheme();
+                UpdateTitleBarDragRegions();
+            }
+            if (e.PropertyName == nameof(AppSettings.RenderMode))
+            {
+                ApplyDisplayAndRenderProfile();
+                _settingsWindow?.ApplyGlobalTheme();
+                RebuildFooter();
+            }
+        });
+
+    private void SyncAuthStage(bool animate)
+    {
+        var connected = _store.IsLiveConnected;
+        var changed = connected != _lastAuthConnected;
+        _lastAuthConnected = connected;
+
+        var authedVis = connected ? Visibility.Visible : Visibility.Collapsed;
+        TitleHairline.Visibility = authedVis;
+        ToggleRailBtn.Visibility = authedVis;
+        ToggleFocusBtn.Visibility = authedVis;
+        SearchTriggerBtn.Visibility = authedVis;
+        BellBtn.Visibility = authedVis;
+
+        if (connected)
+        {
+            void ShowShell()
+            {
+                AuthLandingHost.Visibility = Visibility.Collapsed;
+                AuthLandingHost.Content = null;
+                ShellGrid.Visibility = Visibility.Visible;
+                MotionHelper.ResetVisual(ShellGrid);
+                UpdatePaneVisibility(animate: false);
+                _lastRenderedTabKey = "";
+                _lastRenderedModule = null;
+                SwitchOrRebuildActiveView(forceRecreate: true, animate: false);
+                if (animate) MotionHelper.AnimatePageSwitch(ShellGrid);
+            }
+
+            if (animate && changed && AuthLandingHost.Visibility == Visibility.Visible)
+                MotionHelper.AnimateExit(AuthLandingHost, () => UiDispatch.Enqueue(_dq, "MainWindow.ShowShell", ShowShell), offsetY: -10f, toScale: 0.985f, durationMs: 170);
+            else
+                ShowShell();
+        }
+        else
+        {
+            void ShowAuth()
+            {
+                ShellGrid.Visibility = Visibility.Collapsed;
+                ModuleViewHost.Content = null;
+                AuthLandingHost.Content = new AuthLandingView(_store);
+                AuthLandingHost.Visibility = Visibility.Visible;
+                MotionHelper.ResetVisual(AuthLandingHost);
+            }
+
+            if (animate && changed && ShellGrid.Visibility == Visibility.Visible)
+                MotionHelper.AnimateExit(ShellGrid, () => UiDispatch.Enqueue(_dq, "MainWindow.ShowAuth", ShowAuth), offsetY: 10f, toScale: 0.985f, durationMs: 160);
+            else
+                ShowAuth();
+        }
+
+        UiDispatch.Enqueue(_dq, "MainWindow.SyncDragRegions", UpdateTitleBarDragRegions);
+    }
+
+    private void ApplyDisplayAndRenderProfile()
+    {
+        var hwnd = Win32WindowHelper.GetHwnd(this);
+        var hz = Win32WindowHelper.GetMonitorRefreshRateHz(hwnd);
+        MotionHelper.Configure(hz, _store.Settings.RenderMode);
+        Win32WindowHelper.ApplyRenderMode(this, _store.Settings.RenderMode);
+    }
+
+    private void ApplyGlobalTheme()
+    {
+        var s = _store.Settings;
+        var p = s.CurrentPalette;
+        var eff = p.IsDark ? ElementTheme.Dark : ElementTheme.Light;
+
+        RootGrid.RequestedTheme = eff;
+        UiHelpers.ApplyAccentResources(RootGrid.Resources, p);
+        if (Application.Current?.Resources is { } appRes)
+            UiHelpers.ApplyAccentResources(appRes, p);
+        _appearanceFlyout.FlyoutPresenterStyle = UiHelpers.BuildFlyoutPresenterStyle(p, padding: 0);
+        Win32WindowHelper.SyncTitleBarTheme(AppWindow, _store.Lightbox != null ? ElementTheme.Dark : eff, Win32WindowHelper.GetHwnd(this));
+
+        FontCatalog.ApplyGlobalResource(s.Font);
+
+        RootGrid.Background = UiHelpers.Brush(p.Bg);
+        TitleBarHost.Background = UiHelpers.Brush(p.Bg);
+        TitleBarHost.BorderBrush = UiHelpers.Brush(p.Line);
+        TitleHairline.Background = UiHelpers.Brush(p.LineStrong);
+
+        SidebarHost.Background = UiHelpers.Brush(p.Bg);
+        SidebarHost.BorderBrush = UiHelpers.Brush(p.Line);
+        StageGrid.Background = UiHelpers.Brush(p.Main);
+
+        FooterHost.Background = UiHelpers.Brush(p.Bg);
+        FooterHost.BorderBrush = UiHelpers.Brush(p.Line);
+
+        RebuildTitleBarControls(p);
+        RebuildFooter();
+        UpdateBellState();
+        FontCatalog.ApplyToElementTree(RootGrid, s.Font);
+    }
+
+    private void RebuildTitleBarControls(ThemePalette p)
+    {
+        BrandHost.Children.Clear();
+        BrandHost.Children.Add(UiHelpers.BrandMark(22));
+        BrandHost.Children.Add(new TextBlock
+        {
+            Text = "永箔工作台",
+            FontSize = 13.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = UiHelpers.Brush(p.Fg),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        ToggleRailBtn.Content = UiHelpers.Icon("panel", 14, UiHelpers.Brush(p.Sub));
+        ToggleFocusBtn.Content = UiHelpers.Icon("focus", 14, UiHelpers.Brush(p.Sub));
+
+        SearchTriggerBtn.Background = p.IsDark ? UiHelpers.Brush(12, 255, 255, 255) : UiHelpers.Brush(115, 255, 255, 255);
+        SearchTriggerBtn.BorderBrush = UiHelpers.Brush(p.LineStrong);
+        SearchTriggerBtn.BorderThickness = new Thickness(1);
+
+        var searchRow = new Grid { ColumnSpacing = 8 };
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchRow.Children.Add(UiHelpers.Icon("search", 13, UiHelpers.Brush(p.Muted)));
+
+        var placeholder = new TextBlock
+        {
+            Text = "查订单、单据、店铺、同事",
+            FontSize = 12.5,
+            Foreground = UiHelpers.Brush(p.Muted),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(placeholder, 1);
+        searchRow.Children.Add(placeholder);
+
+        var kbd = UiHelpers.Keycap("Ctrl K", p);
+        Grid.SetColumn(kbd, 2);
+        searchRow.Children.Add(kbd);
+        SearchTriggerBtn.Content = searchRow;
+
+        AppearanceBtnText.Foreground = UiHelpers.Brush(p.Sub);
+        BellIconHost.Content = UiHelpers.Icon("bell", 14, UiHelpers.Brush(p.Sub));
+        BellUnreadDot.Background = UiHelpers.Brush(p.Accent);
+    }
+
+    private void TitleBarHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateTitleBarDragRegions();
+    }
+
+    private void UpdateTitleBarDragRegions()
+    {
+        try
+        {
+            if (TitleBarHost.XamlRoot == null) return;
+            var scale = TitleBarHost.XamlRoot.RasterizationScale;
+            if (scale <= 0) scale = 1.0;
+
+            if (AppWindowTitleBar.IsCustomizationSupported())
+            {
+                var rightInset = Math.Max(138.0, AppWindow.TitleBar.RightInset / scale);
+                if (Math.Abs(CaptionInsetCol.Width.Value - rightInset) > 1.0)
+                    CaptionInsetCol.Width = new GridLength(rightInset);
+            }
+
+            var nonClient = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+            var interactiveControls = new FrameworkElement[]
+            {
+                ToggleRailBtn, ToggleFocusBtn, SearchTriggerBtn, AppearanceBtn, BellBtn
+            };
+
+            var rects = new List<RectInt32>();
+            foreach (var ctrl in interactiveControls)
+            {
+                if (ctrl.Visibility != Visibility.Visible || ctrl.ActualWidth <= 0 || ctrl.ActualHeight <= 0)
+                    continue;
+                var transform = ctrl.TransformToVisual(null);
+                var bounds = transform.TransformBounds(new Rect(0, 0, ctrl.ActualWidth, ctrl.ActualHeight));
+                rects.Add(new RectInt32(
+                    (int)Math.Floor(bounds.X * scale),
+                    (int)Math.Floor(bounds.Y * scale),
+                    (int)Math.Ceiling(bounds.Width * scale),
+                    (int)Math.Ceiling(bounds.Height * scale)));
+            }
+
+            nonClient.SetRegionRects(NonClientRegionKind.Passthrough, rects.ToArray());
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.Log("MainWindow.UpdateTitleBarDragRegions", ex);
+        }
+    }
+
+    private void UpdateBellState()
+    {
+        BellUnreadDot.Visibility = _store.IsLiveConnected && _store.UnreadNotificationCount > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void RebuildFooter()
+    {
+        var s = _store.Settings;
+        var p = s.CurrentPalette;
+        FooterLeft.Children.Clear();
+        FooterRight.Children.Clear();
+
+        if (_store.IsLiveConnected)
+        {
+            FooterLeft.Children.Add(FooterActionButton(
+                _store.IsRefreshingLive ? "同步中..." : "刷新当前页",
+                UiHelpers.Brush(p.AccentFg),
+                () => { _ = _store.RefreshActiveModuleAsync(); _store.ShowToast("正在刷新当前页面...", "refresh"); }));
+            FooterLeft.Children.Add(UiHelpers.HairlineVertical(p, 12));
+        }
+
+        FooterLeft.Children.Add(new TextBlock
+        {
+            Text = $"{s.Accent.Label()} · {s.Skin.Label()} · {s.Font.Label()} {s.UiScalePercent}%",
+            FontSize = 11.5,
+            Foreground = UiHelpers.Brush(p.Muted),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var (run, bad, _) = _store.UploadSummary;
+        if (_store.IsLiveConnected && (run > 0 || bad > 0))
+        {
+            FooterLeft.Children.Add(UiHelpers.HairlineVertical(p, 12));
+            var upBtn = FooterActionButton(
+                run > 0 ? $"文件上传中 {run} 项" : $"上传失败 {bad} 项",
+                bad > 0 && run == 0 ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Gold),
+                () => _store.OpenModule(OaModule.Assets));
+            FooterLeft.Children.Add(upBtn);
+        }
+
+        FooterRight.Children.Add(FooterActionButton("快捷键", UiHelpers.Brush(p.Sub), () => _store.IsShortcutsOpen = true));
+        if (_store.IsLiveConnected)
+            FooterRight.Children.Add(FooterActionButton("偏好设置", UiHelpers.Brush(p.Sub), () => _store.OpenSettings(SettingsTab.Workspace)));
+    }
+
+    private static Button FooterActionButton(string text, Brush fg, Action onClick)
+    {
+        var b = new Button
+        {
+            Content = new TextBlock { Text = text, FontSize = 11.5, Foreground = fg },
+            MinHeight = 22,
+            Height = 22,
+            Padding = new Thickness(6, 0, 6, 0),
+            CornerRadius = new CornerRadius(5),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0)
+        };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    private void SwitchOrRebuildActiveView(bool forceRecreate, bool animate = true)
+    {
+        if (!_store.IsLiveConnected) return;
+        var tab = _store.ActiveTab;
+        var mod = tab.Module;
+        var tabChanged = _lastRenderedTabKey != tab.Key || _lastRenderedModule != mod;
+
+        if (!forceRecreate && !tabChanged && ModuleViewHost.Content != null)
+            return;
+
+        if (!forceRecreate && mod == OaModule.Tasks && ModuleViewHost.Content is TaskCenterView existingTaskView)
+        {
+            _lastRenderedTabKey = tab.Key;
+            _lastRenderedModule = mod;
+            existingTaskView.RefreshQueueAndDetail();
+            return;
+        }
+
+        _lastRenderedTabKey = tab.Key;
+        _lastRenderedModule = mod;
+
+        UIElement view = mod switch
+        {
+            OaModule.Work => new HomeWorkbenchView(_store),
+            OaModule.Orders => new OrdersLookupView(_store),
+            OaModule.Recon => new ReconLookupView(_store),
+            OaModule.Goods => new SupplyChainView(_store),
+            OaModule.Approve => new ApproveSplitView(_store),
+            OaModule.Tasks => new TaskCenterView(_store),
+            OaModule.Assets => new AssetWorkbenchView(_store),
+            OaModule.People => new PersonnelView(_store),
+            OaModule.Settle => OperationsViews.BuildSettleView(_store),
+            OaModule.Dash => OperationsViews.BuildDashView(_store),
+            OaModule.Im => new ImView(_store),
+            OaModule.Inbox => OperationsViews.BuildInboxView(_store),
+            _ => new HomeWorkbenchView(_store)
+        };
+
+        ModuleViewHost.Content = view;
+        if (animate && tabChanged)
+            MotionHelper.AnimatePageSwitch(view);
+    }
+
+    private void ShellGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_inSizeChanged) return;
+        var w = e.NewSize.Width;
+        if (w <= 0) return;
+        _inSizeChanged = true;
+        try
+        {
+            var nextAutoHide = w < 860;
+            var nextSearchWidth = w < 720 ? 120.0 : w < 960 ? 180.0 : 280.0;
+            if (Math.Abs(SearchTriggerBtn.MinWidth - nextSearchWidth) > 0.5)
+            {
+                SearchTriggerBtn.MinWidth = nextSearchWidth;
+                UiDispatch.Enqueue(_dq, "MainWindow.SearchResizeDrag", UpdateTitleBarDragRegions);
+            }
+
+            if (nextAutoHide != _autoHideSidebar)
+            {
+                _autoHideSidebar = nextAutoHide;
+                UpdatePaneVisibility(animate: true);
+            }
+        }
+        finally
+        {
+            _inSizeChanged = false;
+        }
+    }
+
+    private void UpdatePaneVisibility(bool animate = false)
+    {
+        var hideSidebar = _store.IsFocusMode || _store.IsSidebarHidden || _autoHideSidebar;
+        ToggleRailBtn.Opacity = hideSidebar ? 0.42 : 1.0;
+        ToggleFocusBtn.Opacity = _store.IsFocusMode ? 1.0 : 0.65;
+
+        if (!animate || hideSidebar == _sidebarCurrentlyHidden)
+        {
+            ApplySidebarColumnState(hideSidebar);
+            _sidebarCurrentlyHidden = hideSidebar;
+            return;
+        }
+
+        _sidebarCurrentlyHidden = hideSidebar;
+        if (hideSidebar)
+        {
+            // 直接折叠列宽并隐藏侧栏，确保内容区立即扩展，绝不残留空白黑柱
+            ApplySidebarColumnState(true);
+        }
+        else
+        {
+            ApplySidebarColumnState(false);
+            MotionHelper.AnimateSidebarShow(SidebarHost);
+        }
+    }
+
+    private void ApplySidebarColumnState(bool hideSidebar)
+    {
+        SidebarCol.MinWidth = hideSidebar ? 0 : 180;
+        SidebarCol.Width = hideSidebar ? new GridLength(0) : new GridLength(Math.Clamp(_store.Settings.SidebarWidth, 180, 300));
+        SplitCol.Width = hideSidebar ? new GridLength(0) : new GridLength(4);
+        SidebarHost.Visibility = hideSidebar ? Visibility.Collapsed : Visibility.Visible;
+        SidebarSplitter.Visibility = hideSidebar ? Visibility.Collapsed : Visibility.Visible;
+        if (!hideSidebar) MotionHelper.ResetVisual(SidebarHost);
+    }
+
+    private async Task PickLocalFolderAsync()
+    {
+        if (!_store.IsLiveConnected) return;
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            picker.SuggestedStartLocation = PickerLocationId.Desktop;
+            InitializeWithWindow.Initialize(picker, Win32WindowHelper.GetHwnd(this));
+
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder == null) return;
+
+            var files = new List<(string Name, long SizeBytes, string FullPath)>();
+            try
+            {
+                var info = new DirectoryInfo(folder.Path);
+                foreach (var fi in info.EnumerateFiles().Take(20))
+                    files.Add((fi.Name, fi.Length, fi.FullName));
+            }
+            catch { }
+
+            if (files.Count == 0)
+                _store.ShowToast($"「{folder.Name}」目录内没有可上传的文件", "warn");
+            else
+                _store.AddLocalFilesToUploadQueue(folder.Name, files);
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.Log("MainWindow.PickLocalFolder", ex);
+            _store.ShowToast($"无法读取所选目录：{ex.Message}", "warn");
+        }
+    }
+
+    private void OpenOrFocusSettings(SettingsTab tab)
+    {
+        if (_settingsWindow == null)
+        {
+            _settingsWindow = new SettingsWindow(
+                _store,
+                tab,
+                AppWindow,
+                onConcealRequested: () => _store.IsConcealed = true,
+                onTestNotifyRequested: () =>
+                {
+                    var ok = _notifier.ShowNotice("永箔工作台 · 通知测试", "Windows 原生通知已就绪。收到新审稿意见或上传完成时将提醒你。", "inbox");
+                    _store.ShowToast(ok ? "已发送 Windows 系统通知" : "系统通知当前不可用", "bell");
+                });
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Activate();
+            Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(_settingsWindow));
+        }
+        else
+        {
+            _settingsWindow.SelectTab(tab);
+            _settingsWindow.CenterOnOwner(AppWindow);
+            _settingsWindow.Activate();
+            Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(_settingsWindow));
+        }
+    }
+
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+
+        if (ctrl && (int)e.Key == 188) { OpenOrFocusSettings(SettingsTab.Appearance); e.Handled = true; return; }
+        if (ctrl && (int)e.Key == 191) { _store.IsShortcutsOpen = !_store.IsShortcutsOpen; e.Handled = true; return; }
+        if (ctrl && ((int)e.Key == 187 || e.Key == VirtualKey.Add)) { _store.Settings.AdjustScale(5); _store.ShowToast($"界面缩放 {_store.Settings.UiScalePercent}%", "text"); e.Handled = true; return; }
+        if (ctrl && ((int)e.Key == 189 || e.Key == VirtualKey.Subtract)) { _store.Settings.AdjustScale(-5); _store.ShowToast($"界面缩放 {_store.Settings.UiScalePercent}%", "text"); e.Handled = true; return; }
+        if (ctrl && (e.Key == VirtualKey.Number0 || e.Key == VirtualKey.NumberPad0)) { _store.Settings.UiScalePercent = 100; _store.ShowToast("界面缩放已恢复 100%", "text"); e.Handled = true; return; }
+
+        if (_store.IsLiveConnected)
+        {
+            if (ctrl && !shift && e.Key == VirtualKey.K) { _store.OpenPalette(); e.Handled = true; return; }
+            if (ctrl && shift && e.Key == VirtualKey.B) { _store.ToggleSidebar(); e.Handled = true; return; }
+            if (ctrl && shift && e.Key == VirtualKey.F) { _store.ToggleFocusMode(); e.Handled = true; return; }
+            if (ctrl && !shift && e.Key == VirtualKey.W && _store.Tabs.Count > 1) { _store.CloseActiveTab(); e.Handled = true; return; }
+            if (ctrl && e.Key == VirtualKey.Tab && _store.Tabs.Count > 1) { _store.SwitchAdjacentTab(shift ? -1 : +1); e.Handled = true; return; }
+            if (ctrl && !shift && e.Key is >= VirtualKey.Number1 and <= VirtualKey.Number9)
+            {
+                var idx = (int)e.Key - (int)VirtualKey.Number1;
+                if (idx >= 0 && idx < OaModuleCatalog.All.Count)
+                {
+                    _store.OpenModule(OaModuleCatalog.All[idx].Module);
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            // 审批分栏键盘流（↑↓ 切换 · A 通过 · R 退回）
+            var anyOverlay = _store.IsPaletteOpen || _store.IsProfileOpen || _store.IsGuideOpen || _store.IsShortcutsOpen || _store.IsLoginOpen || _store.Lightbox != null || _store.IsConcealed;
+            var inTextInput = e.OriginalSource is TextBox or PasswordBox or RichEditBox;
+            if (!ctrl && !shift && !anyOverlay && !inTextInput
+                && ModuleViewHost.Content is ApproveSplitView approveView
+                && e.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.A or VirtualKey.R)
+            {
+                approveView.HandleKeyboardShortcut(e.Key);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (e.Key == VirtualKey.Escape)
+        {
+            if (_store.Lightbox != null) { _store.CloseLightbox(); e.Handled = true; return; }
+            if (_store.IsProfileOpen) { _store.CloseProfile(); e.Handled = true; return; }
+            if (_store.IsLoginOpen && !_store.IsConnecting) { _store.IsLoginOpen = false; e.Handled = true; return; }
+            if (_store.IsPaletteOpen) { _store.ClosePalette(); e.Handled = true; return; }
+            if (_store.IsGuideOpen) { _store.IsGuideOpen = false; e.Handled = true; return; }
+            if (_store.IsShortcutsOpen) { _store.IsShortcutsOpen = false; e.Handled = true; return; }
+            if (_store.IsConcealed) { _store.IsConcealed = false; e.Handled = true; return; }
+            if (_store.IsFocusMode) { _store.IsFocusMode = false; e.Handled = true; return; }
+        }
+    }
+
+    private void OnToggleRail(object sender, RoutedEventArgs e) => _store.ToggleSidebar();
+    private void OnToggleFocus(object sender, RoutedEventArgs e) => _store.ToggleFocusMode();
+    private void OnOpenCommandPalette(object sender, RoutedEventArgs e) => _store.OpenPalette();
+    private void OnOpenInbox(object sender, RoutedEventArgs e) => _store.OpenModule(OaModule.Inbox);
+}

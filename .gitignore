@@ -1,0 +1,31 @@
+# .NET / WinUI 3 build outputs
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.idea/
+
+# Publish / packages / caches
+packages/
+*.nupkg
+*.snupkg
+*.binlog
+*.log
+
+# Local secrets / runtime data / temp preview screenshots
+*.dat
+*.env
+.env*
+auth_landing_preview.png
+cua-*.png
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
