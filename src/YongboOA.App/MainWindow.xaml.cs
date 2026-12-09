@@ -17,6 +17,7 @@ using YongboOA.App.Controls;
 using YongboOA.App.Platform;
 using YongboOA.App.State;
 using YongboOA.App.Views;
+using YongboOA.Core.Api;
 using YongboOA.Core.Models;
 
 namespace YongboOA.App;
@@ -110,10 +111,12 @@ public sealed partial class MainWindow : Window
         _store.ModuleDataChanged += OnModuleDataChanged;
         _store.ChromeChanged += () => UiDispatch.Run(_dq, "MainWindow.ChromeChanged", () => { RebuildFooter(); UpdateBellState(); });
         _store.UploadsTicked += () => UiDispatch.Run(_dq, "MainWindow.UploadsTicked", RebuildFooter);
+        _store.DownloadsTicked += () => UiDispatch.Run(_dq, "MainWindow.DownloadsTicked", RebuildFooter);
         _store.PropertyChanged += OnStorePropertyChanged;
         _store.Settings.PropertyChanged += OnSettingsPropertyChanged;
         _store.OpenSettingsRequested += OpenOrFocusSettings;
         _store.LocalFolderPickRequested += () => _ = PickLocalFolderAsync();
+        _store.LocalFilesPickRequested += () => _ = PickLocalFilesAsync();
         _store.SystemNotificationRequested += (title, body) => _notifier.ShowNotice(title, body, "inbox");
         _store.BadgeCountChanged += count => UiDispatch.Run(_dq, "MainWindow.BadgeCount", () =>
         {
@@ -185,6 +188,7 @@ public sealed partial class MainWindow : Window
         if (ModuleViewHost.Content is SupplyChainView scv && module == OaModule.Goods) { scv.Rebuild(); return; }
         if (ModuleViewHost.Content is HomeWorkbenchView hv && module == OaModule.Work) { hv.Rebuild(); return; }
         if (ModuleViewHost.Content is AssetWorkbenchView av && module == OaModule.Assets) { av.Rebuild(); return; }
+        if (ModuleViewHost.Content is SettlementWorkbenchView sv && module == OaModule.Settle) { sv.Rebuild(); return; }
         SwitchOrRebuildActiveView(forceRecreate: true, animate: false);
     });
 
@@ -464,6 +468,25 @@ public sealed partial class MainWindow : Window
             FooterLeft.Children.Add(upBtn);
         }
 
+        var (dlRun, dlBad, _) = _store.DownloadSummary;
+        if (_store.IsLiveConnected && (dlRun > 0 || dlBad > 0))
+        {
+            FooterLeft.Children.Add(UiHelpers.HairlineVertical(p, 12));
+            FooterLeft.Children.Add(FooterActionButton(
+                dlRun > 0 ? $"下载中 {dlRun} 项" : $"下载失败 {dlBad} 项",
+                dlBad > 0 && dlRun == 0 ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.AccentFg),
+                () => _store.OpenModule(OaModule.Assets)));
+        }
+
+        if (_store.IsLiveConnected && _store.Settings.LanMediaAccelerationEnabled)
+        {
+            FooterLeft.Children.Add(UiHelpers.HairlineVertical(p, 12));
+            FooterLeft.Children.Add(FooterActionButton(
+                _store.LanMediaStatusText,
+                _store.LanMediaStatusText.Contains("已就绪", StringComparison.Ordinal) ? UiHelpers.Brush(p.Good) : UiHelpers.Brush(p.Muted),
+                () => _store.OpenModule(OaModule.Assets)));
+        }
+
         FooterRight.Children.Add(FooterActionButton("快捷键", UiHelpers.Brush(p.Sub), () => _store.IsShortcutsOpen = true));
         if (_store.IsLiveConnected)
             FooterRight.Children.Add(FooterActionButton("偏好设置", UiHelpers.Brush(p.Sub), () => _store.OpenSettings(SettingsTab.Workspace)));
@@ -516,7 +539,7 @@ public sealed partial class MainWindow : Window
             OaModule.Tasks => new TaskCenterView(_store),
             OaModule.Assets => new AssetWorkbenchView(_store),
             OaModule.People => new PersonnelView(_store),
-            OaModule.Settle => OperationsViews.BuildSettleView(_store),
+            OaModule.Settle => new SettlementWorkbenchView(_store, Win32WindowHelper.GetHwnd(this)),
             OaModule.Dash => OperationsViews.BuildDashView(_store),
             OaModule.Im => new ImView(_store),
             OaModule.Inbox => OperationsViews.BuildInboxView(_store),
@@ -605,24 +628,42 @@ public sealed partial class MainWindow : Window
             var folder = await picker.PickSingleFolderAsync();
             if (folder == null) return;
 
-            var files = new List<(string Name, long SizeBytes, string FullPath)>();
-            try
-            {
-                var info = new DirectoryInfo(folder.Path);
-                foreach (var fi in info.EnumerateFiles().Take(20))
-                    files.Add((fi.Name, fi.Length, fi.FullName));
-            }
-            catch { }
-
-            if (files.Count == 0)
-                _store.ShowToast($"「{folder.Name}」目录内没有可上传的文件", "warn");
+            var (valid, skipped) = DriveUploadPlanner.EnumerateLocalFolderRecursive(folder.Path);
+            if (valid.Count == 0)
+                _store.ShowToast($"「{folder.Name}」目录及子目录内没有可上传的有效文件", "warn");
             else
-                _store.AddLocalFilesToUploadQueue(folder.Name, files);
+                _store.QueueLocalCandidatesForUploadAndSubmit(folder.Name, valid, skipped);
         }
         catch (Exception ex)
         {
             CrashLogger.Log("MainWindow.PickLocalFolder", ex);
             _store.ShowToast($"无法读取所选目录：{ex.Message}", "warn");
+        }
+    }
+
+    private async Task PickLocalFilesAsync()
+    {
+        if (!_store.IsLiveConnected) return;
+        try
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add("*");
+            picker.SuggestedStartLocation = PickerLocationId.Desktop;
+            InitializeWithWindow.Initialize(picker, Win32WindowHelper.GetHwnd(this));
+
+            var files = await picker.PickMultipleFilesAsync();
+            if (files == null || files.Count == 0) return;
+
+            var (valid, skipped) = DriveUploadPlanner.EnumerateLocalPaths(files.Select(f => f.Path));
+            if (valid.Count == 0)
+                _store.ShowToast("所选文件均被系统安全规则过滤", "warn");
+            else
+                _store.QueueLocalCandidatesForUploadAndSubmit($"本地选取 ({valid.Count} 项)", valid, skipped);
+        }
+        catch (Exception ex)
+        {
+            CrashLogger.Log("MainWindow.PickLocalFiles", ex);
+            _store.ShowToast($"无法读取所选文件：{ex.Message}", "warn");
         }
     }
 

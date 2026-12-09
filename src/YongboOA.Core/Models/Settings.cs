@@ -29,6 +29,7 @@ public sealed partial class AppSettings : ObservableObject
     [ObservableProperty] private ApiAuthMode _apiAuthMode = ApiAuthMode.UnifiedOaCookie;
     [ObservableProperty] private string _lastLoginUsername = "";
     [ObservableProperty] private bool _autoLoginEnabled = false;
+    [ObservableProperty] private bool _lanMediaAccelerationEnabled = false;
 
     public double UiScale => Math.Clamp(UiScalePercent / 100.0, 0.85, 1.25);
 
@@ -89,6 +90,7 @@ public sealed partial class AppSettings : ObservableObject
     partial void OnApiAuthModeChanged(ApiAuthMode value) => SaveValue("oa.api.authMode", value.ToString());
     partial void OnLastLoginUsernameChanged(string value) => SaveValue("oa.api.lastUsername", value);
     partial void OnAutoLoginEnabledChanged(bool value) => SaveValue("oa.api.autoLogin", value);
+    partial void OnLanMediaAccelerationEnabledChanged(bool value) => SaveValue("oa.media.lanEnabled", value);
 
     private void LoadFromDisk()
     {
@@ -118,6 +120,7 @@ public sealed partial class AppSettings : ObservableObject
             ApiAuthMode = parsedMode == ApiAuthMode.DemoOffline ? ApiAuthMode.UnifiedOaCookie : parsedMode;
             LastLoginUsername = GetRawString("oa.api.lastUsername") ?? "";
             AutoLoginEnabled = GetBool("oa.api.autoLogin", false);
+            LanMediaAccelerationEnabled = GetBool("oa.media.lanEnabled", false);
         }
         catch
         {

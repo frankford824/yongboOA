@@ -265,6 +265,7 @@ public sealed class AssetWorkbenchBootstrapDto
     [JsonPropertyName("role_labels")] public List<string> RoleLabels { get; set; } = [];
     [JsonPropertyName("capabilities")] public List<string> Capabilities { get; set; } = [];
     [JsonPropertyName("access")] public AssetWorkbenchAccessDto? Access { get; set; }
+    [JsonPropertyName("profile")] public AssetWorkbenchProfileDto? Profile { get; set; }
 }
 
 public sealed class DepartmentOptionDto
@@ -608,6 +609,7 @@ public sealed class WorkbenchUploadDirectoryDto
     [JsonPropertyName("description")] public string? Description { get; set; }
     [JsonPropertyName("difficulty_class")] public string DifficultyClass { get; set; } = "";
     [JsonPropertyName("allowed_file_types")] public List<string> AllowedFileTypes { get; set; } = [];
+    [JsonPropertyName("sort_order")] public int SortOrder { get; set; }
     [JsonPropertyName("enabled")] public bool Enabled { get; set; }
 }
 

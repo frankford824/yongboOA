@@ -187,9 +187,10 @@ public sealed class YongboHttpTransport : IDisposable
         string pathTemplate,
         object? body = null,
         IDictionary<string, string>? extraHeaders = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null)
     {
-        using var resp = await SendRawAsync(method, pathAndQuery, pathTemplate, body, extraHeaders, cancellationToken).ConfigureAwait(false);
+        using var resp = await SendRawAsync(method, pathAndQuery, pathTemplate, body, extraHeaders, cancellationToken, timeout).ConfigureAwait(false);
         return await DeserializeJsonResponseAsync<T>(resp, method.Method, pathTemplate, cancellationToken).ConfigureAwait(false);
     }
 
@@ -199,15 +200,33 @@ public sealed class YongboHttpTransport : IDisposable
         string pathTemplate,
         object? body = null,
         IDictionary<string, string>? extraHeaders = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null)
     {
-        using var resp = await SendRawAsync(method, pathAndQuery, pathTemplate, body, extraHeaders, cancellationToken).ConfigureAwait(false);
+        using var resp = await SendRawAsync(method, pathAndQuery, pathTemplate, body, extraHeaders, cancellationToken, timeout).ConfigureAwait(false);
         // 200 or 204 both accepted for void mutations
         if (resp.StatusCode == HttpStatusCode.NoContent)
             return;
         // Consume body safely if any
         if (resp.Content != null)
             _ = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<(byte[] Bytes, string ContentType, string? FileName)> SendBytesAsync(
+        HttpMethod method,
+        string pathAndQuery,
+        string pathTemplate,
+        object? body = null,
+        IDictionary<string, string>? extraHeaders = null,
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null)
+    {
+        using var resp = await SendRawAsync(method, pathAndQuery, pathTemplate, body, extraHeaders, cancellationToken, timeout ?? TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+        var bytes = await resp.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var mediaType = resp.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+        var fileName = resp.Content.Headers.ContentDisposition?.FileNameStar
+            ?? resp.Content.Headers.ContentDisposition?.FileName?.Trim('"');
+        return (bytes, mediaType, fileName);
     }
 
     public async Task<HttpResponseMessage> SendRawAsync(

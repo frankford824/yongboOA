@@ -1,0 +1,1085 @@
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+using YongboOA.App.Controls;
+using YongboOA.App.Platform;
+using YongboOA.App.State;
+using YongboOA.Core.Api;
+using YongboOA.Core.Models;
+
+namespace YongboOA.App.Views;
+
+/// <summary>
+/// 统一「计件结算」工作台（OaModule.Settle）：
+/// 7 大业务子工作台（我的收入 / 月度结算 / 出错与扣款 / 补录台账 / 计件统计 / 计价与重算 / 定级与审计），
+/// 彻底剥离原混装的 SKU 成本维护，严格遵守 settlement_visible 隐藏态规则与超管高危二次确认。
+/// </summary>
+public sealed class SettlementWorkbenchView : Grid
+{
+    private readonly WorkspaceStore _store;
+    private readonly nint _hwnd;
+    private readonly ScrollViewer _scroller = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+
+    private double S(double baseSize) => _store.Settings.ScaleUi(baseSize);
+
+    public SettlementWorkbenchView(WorkspaceStore store, nint hwnd)
+    {
+        _store = store;
+        _hwnd = hwnd;
+        Children.Add(_scroller);
+        Rebuild();
+    }
+
+    public void Rebuild()
+    {
+        var p = _store.Settings.CurrentPalette;
+        var root = new StackPanel { Spacing = 15, Padding = new Thickness(26, 20, 26, 36) };
+
+        // 1. 顶部标题与业务月份选择器
+        var hero = new Grid { ColumnSpacing = 12 };
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var left = new StackPanel { Spacing = 4 };
+        left.Children.Add(new TextBlock { Text = "计件结算中心", FontSize = S(22), FontWeight = FontWeights.Bold, Foreground = UiHelpers.Brush(p.Fg) });
+        left.Children.Add(new TextBlock
+        {
+            Text = "覆盖个人收入、月度批次确认、质检出错纠错导入、历史补录、多维计件统计、5 类计价规则与人员定级审计。",
+            FontSize = S(12.5),
+            Foreground = UiHelpers.Brush(p.Sub),
+            TextWrapping = TextWrapping.Wrap
+        });
+        hero.Children.Add(left);
+
+        var rightBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Bottom };
+        var monthBox = new TextBox { Width = 114, Text = _store.SettleBusinessMonth, PlaceholderText = "YYYY-MM" };
+        monthBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Enter)
+                _store.SetSettleBusinessMonth(monthBox.Text.Trim());
+        };
+        rightBar.Children.Add(monthBox);
+        rightBar.Children.Add(UiHelpers.QuietButton("切换月份", p, S(12), false, () => _store.SetSettleBusinessMonth(monthBox.Text.Trim())));
+        rightBar.Children.Add(UiHelpers.QuietButton("刷新", p, S(12), false, () => _ = _store.RefreshUnifiedSettlementAsync()));
+        Grid.SetColumn(rightBar, 1);
+        hero.Children.Add(rightBar);
+        root.Children.Add(hero);
+
+        // 2. 7 大子 Tab（按角色能力动态显隐）
+        var tabRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var tabs = new List<(string Key, string Label)> { ("my", "我的收入") };
+        if (_store.IsSettlementAdmin)
+        {
+            tabs.Add(("monthly", "月度结算"));
+            tabs.Add(("errors", "出错与扣款"));
+            tabs.Add(("supplements", "补录台账"));
+            tabs.Add(("stats", "计件统计"));
+        }
+        if (_store.IsPricingAdmin)
+            tabs.Add(("pricing", "计价与重算"));
+        if (_store.IsProfileAdmin || _store.IsWorkbenchAdmin)
+            tabs.Add(("profiles", "定级与审计"));
+
+        foreach (var (key, label) in tabs)
+        {
+            var cap = key;
+            tabRow.Children.Add(UiHelpers.QuietButton(label, p, S(12.5), _store.SettleActiveTab == key, () => _store.SetSettleActiveTab(cap)));
+        }
+        root.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = tabRow });
+
+        var bannerCard = UiHelpers.ModuleBannerCard(_store.GetModuleBanner(OaModule.Settle), p, S(12), onRetry: () => _ = _store.RefreshUnifiedSettlementAsync());
+        if (bannerCard != null) root.Children.Add(bannerCard);
+
+        // 3. 当前子 Tab 视图
+        switch (_store.SettleActiveTab)
+        {
+            case "my":
+                BuildMyIncomeTab(root, p);
+                break;
+            case "monthly":
+                BuildMonthlySettlementTab(root, p);
+                break;
+            case "errors":
+                BuildErrorsAndDeductionsTab(root, p);
+                break;
+            case "supplements":
+                BuildSupplementsTab(root, p);
+                break;
+            case "stats":
+                BuildStatsReportTab(root, p);
+                break;
+            case "pricing":
+                BuildPricingAndRepriceTab(root, p);
+                break;
+            case "profiles":
+                BuildProfilesAndAuditTab(root, p);
+                break;
+        }
+
+        _scroller.Content = root;
+    }
+
+    // =========================================================================
+    // Tab 1: 我的收入（严格区分隐藏态 vs 正常可见态）
+    // =========================================================================
+    private void BuildMyIncomeTab(StackPanel root, ThemePalette p)
+    {
+        if (_store.IsPersonalSettlementExplicitlyHidden)
+        {
+            var hiddenBox = new StackPanel { Spacing = 8, Padding = new Thickness(16, 22, 16, 22), HorizontalAlignment = HorizontalAlignment.Center };
+            hiddenBox.Children.Add(UiHelpers.Icon("lock", S(24), UiHelpers.Brush(p.Muted)));
+            hiddenBox.Children.Add(new TextBlock { Text = "个人计件金额已按企业策略隐藏", FontSize = S(15), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg), HorizontalAlignment = HorizontalAlignment.Center });
+            hiddenBox.Children.Add(new TextBlock
+            {
+                Text = _store.MySettlementHiddenMessage ?? "当前账号的客户端结算页金额展示已关闭，如需核对请联系财务或结算管理员。",
+                FontSize = S(12.5),
+                Foreground = UiHelpers.Brush(p.Sub),
+                TextWrapping = TextWrapping.Wrap,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            root.Children.Add(UiHelpers.Card(hiddenBox, p));
+            return;
+        }
+
+        if (_store.SettlementMetrics.Length > 0)
+            root.Children.Add(OperationsViews.BuildMetricsRow(_store.SettlementMetrics, p, S));
+
+        if (_store.MySupplementMonths.Count > 0)
+        {
+            var suppBanner = new Grid { ColumnSpacing = 12 };
+            suppBanner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            suppBanner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            suppBanner.Children.Add(new TextBlock
+            {
+                Text = $"管理员已为您开放历史月份自助补录：{string.Join("、", _store.MySupplementMonths)}",
+                FontSize = S(12.5),
+                Foreground = UiHelpers.Brush(p.Fg),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var suppBtn = UiHelpers.PrimaryButton("立即自助补录", p, S(12), () =>
+            {
+                if (XamlRoot != null) _ = AssetWorkbenchDialogs.ShowSelfSupplementDialogAsync(_store, XamlRoot);
+            });
+            Grid.SetColumn(suppBtn, 1);
+            suppBanner.Children.Add(suppBtn);
+            root.Children.Add(UiHelpers.Card(suppBanner, p));
+        }
+
+        var months = _store.MySettlementDetail?.Months ?? [];
+        var table = new StackPanel();
+        table.Children.Add(MakeTableHeader([("月份", 1.0, false), ("件数/页数", 1.0, true), ("计件毛额", 1.0, true), ("扣款", 0.9, true), ("补贴/补录/调整", 1.1, true), ("实发净额", 1.1, true), ("状态", 0.9, false)], p));
+
+        if (months.Count == 0)
+        {
+            table.Children.Add(EmptyHint("暂无个人月度结算数据。", p));
+        }
+        else
+        {
+            for (var i = 0; i < months.Count; i++)
+            {
+                var m = months[i];
+                var row = MakeRow([1.0, 1.0, 1.0, 0.9, 1.1, 1.1, 0.9]);
+                row.Children.Add(Cell(m.BusinessMonth, p.Fg, bold: true, mono: true));
+                AddCell(row, 1, $"{m.ItemCount} 件 / {m.PageCount} 页", p.Fg, mono: true, right: true);
+                AddCell(row, 2, ApiValueHelpers.FormatYuan(m.GrossAmount), p.Sub, mono: true, right: true);
+                var dedVal = m.QualityActualDeductionAmount ?? m.DeductionAmount;
+                AddCell(row, 3, dedVal > 0 ? $"-{ApiValueHelpers.FormatYuan(dedVal)}" : "—", dedVal > 0 ? p.Bad : p.Muted, mono: true, right: true);
+                var extra = m.WelfareAmount + m.SupplementAmount + m.AdjustmentAmount;
+                AddCell(row, 4, extra != 0 ? ApiValueHelpers.FormatYuan(extra) : "—", p.Sub, mono: true, right: true);
+                AddCell(row, 5, ApiValueHelpers.FormatYuan(m.ActualNetAmount ?? m.NetAmount), p.Fg, bold: true, mono: true, right: true);
+                AddPill(row, 6, m.Confirmed ? "已确认" : WorkspaceStore.MapSettlementStatus(m.SettlementState), p);
+                table.Children.Add(WrapRow(row, i < months.Count - 1, p));
+            }
+        }
+        root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+    }
+
+    // =========================================================================
+    // Tab 2: 月度结算（预览 + 批次生成/确认/取消/超管撤销/调整/导出工资单）
+    // =========================================================================
+    private void BuildMonthlySettlementTab(StackPanel root, ThemePalette p)
+    {
+        var toolRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        toolRow.Children.Add(UiHelpers.PrimaryButton($"生成 {_store.SettleBusinessMonth} 结算批次", p, S(12), () =>
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var b = await _store.Api.WorkbenchSettlement.GenerateBatchAsync(_store.SettleBusinessMonth);
+                    _store.ShowToast($"已生成结算批次 {b?.BatchNo}", "checkmark");
+                    _ = _store.RefreshActiveSettlementTabAsync();
+                }
+                catch (Exception ex) { _store.ShowToast($"生成批次失败：{ex.Message}", "warn"); }
+            });
+        }));
+        if (_store.SelectedBatchDetail?.Batch is { } selBatch)
+        {
+            toolRow.Children.Add(UiHelpers.QuietButton("导出选中批次工资单 (.xlsx)", p, S(12), false, () =>
+            {
+                _ = ExportBatchPayrollAsync(_store.SelectedBatchDetail);
+            }));
+        }
+        root.Children.Add(toolRow);
+
+        // 批次列表
+        var batchTable = new StackPanel();
+        batchTable.Children.Add(MakeTableHeader([("批次号 / 月份", 1.8, false), ("计件数", 0.7, true), ("毛额", 0.9, true), ("扣款", 0.8, true), ("净发总额", 1.0, true), ("状态", 0.8, false), ("操作", 2.0, false)], p));
+
+        if (_store.SettlementBatchesFull.Count == 0)
+        {
+            batchTable.Children.Add(EmptyHint($"{_store.SettleBusinessMonth} 暂无已生成批次，可点击上方按钮立即生成。", p));
+        }
+        else
+        {
+            for (var i = 0; i < _store.SettlementBatchesFull.Count; i++)
+            {
+                var b = _store.SettlementBatchesFull[i];
+                var cap = b;
+                var row = MakeRow([1.8, 0.7, 0.9, 0.8, 1.0, 0.8, 2.0]);
+                row.Children.Add(Cell($"{b.BatchNo} ({b.BusinessMonth})", p.Fg, bold: _store.SelectedBatchId == b.Id, mono: true));
+                AddCell(row, 1, $"{b.ItemCount}", p.Fg, mono: true, right: true);
+                AddCell(row, 2, ApiValueHelpers.FormatYuan(b.GrossAmount), p.Sub, mono: true, right: true);
+                AddCell(row, 3, ApiValueHelpers.FormatYuan(b.DeductionAmount), b.DeductionAmount > 0 ? p.Bad : p.Muted, mono: true, right: true);
+                AddCell(row, 4, ApiValueHelpers.FormatYuan(b.NetAmount), p.Fg, bold: true, mono: true, right: true);
+                AddPill(row, 5, WorkspaceStore.MapSettlementStatus(b.Status), p);
+
+                var ops = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+                ops.Children.Add(UiHelpers.QuietButton("明细", p, S(11), _store.SelectedBatchId == b.Id, () => _ = _store.SelectSettlementBatchAsync(cap.Id)));
+                if (string.Equals(b.Status, "draft", StringComparison.OrdinalIgnoreCase) || string.Equals(b.Status, "pending", StringComparison.OrdinalIgnoreCase))
+                {
+                    ops.Children.Add(UiHelpers.QuietButton("确认", p, S(11), false, () =>
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await _store.Api.WorkbenchSettlement.ConfirmBatchAsync(cap.Id);
+                                _store.ShowToast($"批次 {cap.BatchNo} 已确认锁定", "checkmark");
+                                _ = _store.RefreshActiveSettlementTabAsync();
+                            }
+                            catch (Exception ex) { _store.ShowToast($"确认失败：{ex.Message}", "warn"); }
+                        });
+                    }));
+                    ops.Children.Add(UiHelpers.QuietButton("调整", p, S(11), false, () =>
+                    {
+                        if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateAdjustmentDialogAsync(_store, XamlRoot, cap.Id);
+                    }));
+                    ops.Children.Add(UiHelpers.QuietButton("取消", p, S(11), false, () =>
+                    {
+                        if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCancelBatchDialogAsync(_store, XamlRoot, cap);
+                    }));
+                }
+                else if (string.Equals(b.Status, "confirmed", StringComparison.OrdinalIgnoreCase) && _store.IsSuperAdminUser)
+                {
+                    ops.Children.Add(UiHelpers.QuietButton("撤销确认", p, S(11), false, () =>
+                    {
+                        if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowReverseConfirmBatchDialogAsync(_store, XamlRoot, cap);
+                    }));
+                }
+                Grid.SetColumn(ops, 6);
+                row.Children.Add(ops);
+                batchTable.Children.Add(WrapRow(row, i < _store.SettlementBatchesFull.Count - 1, p));
+            }
+        }
+        root.Children.Add(UiHelpers.Card(batchTable, p, new Thickness(0)));
+
+        // 工资单明细（优先展示选中批次，否则展示当月实时预览）
+        var payrollRows = _store.SelectedBatchDetail?.PayrollRows ?? _store.CurrentMonthPreview?.PayrollRows ?? [];
+        var payrollTitle = _store.SelectedBatchDetail?.Batch != null
+            ? $"批次工资单明细：{_store.SelectedBatchDetail.Batch.BatchNo}"
+            : $"{_store.SettleBusinessMonth} 实时结算预览工资单";
+        root.Children.Add(new TextBlock { Text = payrollTitle, FontSize = S(14), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+
+        var pTable = new StackPanel();
+        pTable.Children.Add(MakeTableHeader([("人员 / 编号", 1.5, false), ("类型", 0.9, false), ("件/页", 0.8, true), ("毛额", 0.9, true), ("出错/实扣", 1.1, true), ("福利+调整", 0.9, true), ("实发净额", 1.0, true)], p));
+        if (payrollRows.Count == 0)
+        {
+            pTable.Children.Add(EmptyHint("暂无工资单明细行。", p));
+        }
+        else
+        {
+            for (var i = 0; i < payrollRows.Count; i++)
+            {
+                var r = payrollRows[i];
+                var row = MakeRow([1.5, 0.9, 0.8, 0.9, 1.1, 0.9, 1.0]);
+                row.Children.Add(Cell($"{r.PayeeName ?? $"UID {r.PayeeUserId}"} ({r.PersonnelNo ?? ""})", p.Fg, bold: true));
+                AddCell(row, 1, r.RowType == "supplement_piecework" ? "补录" : "常规", p.Sub);
+                AddCell(row, 2, $"{r.ItemCount}/{r.PageCount}", p.Fg, mono: true, right: true);
+                AddCell(row, 3, ApiValueHelpers.FormatYuan(r.GrossAmount), p.Sub, mono: true, right: true);
+                var actualDed = r.QualityActualDeductionAmount ?? r.DeductionAmount;
+                AddCell(row, 4, $"{r.ErrorCount}次 / {ApiValueHelpers.FormatYuan(actualDed)}", actualDed > 0 ? p.Bad : p.Muted, mono: true, right: true);
+                AddCell(row, 5, ApiValueHelpers.FormatYuan(r.WelfareAmount + r.AdjustmentAmount), p.Sub, mono: true, right: true);
+                AddCell(row, 6, ApiValueHelpers.FormatYuan(r.ActualNetAmount ?? r.NetAmount), p.Fg, bold: true, mono: true, right: true);
+                pTable.Children.Add(WrapRow(row, i < payrollRows.Count - 1, p));
+            }
+        }
+        root.Children.Add(UiHelpers.Card(pTable, p, new Thickness(0)));
+    }
+
+    // =========================================================================
+    // Tab 3: 出错与扣款（Excel 预检纠错导入 + 实际扣款人工覆盖）
+    // =========================================================================
+    private void BuildErrorsAndDeductionsTab(StackPanel root, ThemePalette p)
+    {
+        var topBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        topBar.Children.Add(UiHelpers.PrimaryButton("导入出错表 (预检 -> 纠错 -> 入库)", p, S(12), () =>
+        {
+            if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowErrorExcelPreviewAndImportDialogAsync(_store, XamlRoot, _hwnd, _store.SettleBusinessMonth);
+        }));
+        topBar.Children.Add(UiHelpers.QuietButton("人工覆盖实际扣款", p, S(12), false, () =>
+        {
+            if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowSaveActualDeductionDialogAsync(_store, XamlRoot, _store.SettleBusinessMonth);
+        }));
+        topBar.Children.Add(UiHelpers.QuietButton("下载标准出错模板 (.xlsx)", p, S(12), false, () => _ = ExportErrorImportTemplateAsync()));
+        root.Children.Add(topBar);
+
+        // 出错导入批次列表
+        var table = new StackPanel();
+        table.Children.Add(MakeTableHeader([("导入批次 / 文件", 2.0, false), ("月份", 0.8, false), ("匹配/总行数", 1.0, true), ("出错数", 0.7, true), ("扣款额", 0.9, true), ("操作", 1.3, false)], p));
+        if (_store.ErrorImportBatches.Count == 0)
+        {
+            table.Children.Add(EmptyHint($"{_store.SettleBusinessMonth} 暂无出错记录导入批次。", p));
+        }
+        else
+        {
+            for (var i = 0; i < _store.ErrorImportBatches.Count; i++)
+            {
+                var b = _store.ErrorImportBatches[i];
+                var cap = b;
+                var row = MakeRow([2.0, 0.8, 1.0, 0.7, 0.9, 1.3]);
+                row.Children.Add(Cell($"{b.ImportNo} · {b.OriginalFilename}", p.Fg, bold: true));
+                AddCell(row, 1, b.BusinessMonth, p.Sub, mono: true);
+                AddCell(row, 2, $"{b.MatchedRows}/{b.TotalRows}", p.Fg, mono: true, right: true);
+                AddCell(row, 3, b.ErrorCount.ToString(), p.Bad, mono: true, right: true);
+                AddCell(row, 4, ApiValueHelpers.FormatYuan(b.DeductionAmount), p.Bad, mono: true, right: true);
+
+                var ops = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                ops.Children.Add(UiHelpers.QuietButton("详情", p, S(11), false, () => _ = _store.LoadErrorImportDetailAsync(cap.Id)));
+                ops.Children.Add(UiHelpers.QuietButton("删除", p, S(11), false, () =>
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await _store.Api.WorkbenchSettlement.DeleteErrorImportAsync(cap.Id, "管理员删除出错导入批次");
+                            _store.ShowToast($"已删除出错批次 {cap.ImportNo}", "checkmark");
+                            _ = _store.RefreshActiveSettlementTabAsync();
+                        }
+                        catch (Exception ex) { _store.ShowToast($"删除失败：{ex.Message}", "warn"); }
+                    });
+                }));
+                Grid.SetColumn(ops, 5);
+                row.Children.Add(ops);
+                table.Children.Add(WrapRow(row, i < _store.ErrorImportBatches.Count - 1, p));
+            }
+        }
+        root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+
+        // 当月实际扣款人工覆盖清单
+        var dedItems = _store.QualityActualDeductions?.Deductions ?? [];
+        if (dedItems.Count > 0)
+        {
+            var dStack = new StackPanel { Spacing = 6 };
+            dStack.Children.Add(new TextBlock
+            {
+                Text = $"已人工覆盖的实际扣款（{(_store.QualityActualDeductions?.Locked == true ? "已锁定" : "可修改")}）",
+                FontSize = S(13.5),
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiHelpers.Brush(p.Fg)
+            });
+            foreach (var d in dedItems)
+            {
+                var cap = d;
+                var line = new Grid();
+                line.Children.Add(new TextBlock
+                {
+                    Text = $"UID {d.PayeeUserId} ({d.PayrollRowType ?? "normal_piecework"}) · 实际扣款 {ApiValueHelpers.FormatYuan(d.QualityActualDeductionAmount)}",
+                    FontFamily = FontCatalog.MonospaceFont,
+                    FontSize = S(12),
+                    Foreground = UiHelpers.Brush(p.Sub),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                if (_store.QualityActualDeductions?.Locked != true)
+                {
+                    var editBtn = UiHelpers.GhostButton("修改", p, S(11.5), () =>
+                    {
+                        if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowSaveActualDeductionDialogAsync(_store, XamlRoot, _store.SettleBusinessMonth, cap.PayeeUserId, cap.QualityActualDeductionAmount);
+                    });
+                    editBtn.HorizontalAlignment = HorizontalAlignment.Right;
+                    line.Children.Add(editBtn);
+                }
+                dStack.Children.Add(line);
+            }
+            root.Children.Add(UiHelpers.Card(dStack, p));
+        }
+    }
+
+    // =========================================================================
+    // Tab 4: 补录台账（权限开放 + 手工/Excel导入 + 批删）
+    // =========================================================================
+    private void BuildSupplementsTab(StackPanel root, ThemePalette p)
+    {
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        bar.Children.Add(UiHelpers.PrimaryButton("+ 手工录入补录", p, S(12), () =>
+        {
+            if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateAdminSupplementDialogAsync(_store, XamlRoot, _store.SettleBusinessMonth);
+        }));
+        bar.Children.Add(UiHelpers.QuietButton("开放 / 关闭补录权限", p, S(12), false, () =>
+        {
+            if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowUpsertSupplementPermissionDialogAsync(_store, XamlRoot, _store.SettleBusinessMonth);
+        }));
+        bar.Children.Add(UiHelpers.QuietButton("Excel 批量导入补录", p, S(12), false, () => _ = ImportSupplementsExcelAsync()));
+        if (_store.SelectedSupplementIds.Count > 0)
+        {
+            bar.Children.Add(UiHelpers.QuietButton($"批量删除已选 ({_store.SelectedSupplementIds.Count})", p, S(12), false, () =>
+            {
+                var ids = _store.SelectedSupplementIds.ToList();
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await _store.Api.WorkbenchSettlement.BatchDeleteSupplementsAsync(ids, "管理员批量删除补录记录");
+                        _store.ShowToast($"已批量删除 {ids.Count} 条补录", "checkmark");
+                        _ = _store.RefreshActiveSettlementTabAsync();
+                    }
+                    catch (Exception ex) { _store.ShowToast($"批量删除失败：{ex.Message}", "warn"); }
+                });
+            }));
+        }
+        root.Children.Add(bar);
+
+        // 补录记录表
+        var table = new StackPanel();
+        table.Children.Add(MakeTableHeader([("选择 / ID", 0.8, false), ("员工 UID", 0.8, false), ("月份 / 单号", 1.6, false), ("难度 / 页数", 1.0, false), ("金额", 1.0, true), ("状态", 0.9, false), ("操作", 0.8, false)], p));
+        if (_store.SettlementSupplements.Count == 0)
+        {
+            table.Children.Add(EmptyHint($"{_store.SettleBusinessMonth} 暂无补录记录。", p));
+        }
+        else
+        {
+            for (var i = 0; i < _store.SettlementSupplements.Count; i++)
+            {
+                var s = _store.SettlementSupplements[i];
+                var cap = s;
+                var row = MakeRow([0.8, 0.8, 1.6, 1.0, 1.0, 0.9, 0.8]);
+
+                var chk = new CheckBox { Content = $"#{s.Id}", IsChecked = _store.SelectedSupplementIds.Contains(s.Id), MinWidth = 0 };
+                chk.Click += (_, _) => _store.ToggleSelectSupplement(cap.Id);
+                row.Children.Add(chk);
+                AddCell(row, 1, $"UID {s.PayeeUserId}", p.Sub, mono: true);
+                AddCell(row, 2, $"{s.BusinessMonth} · {s.OrderNo}", p.Fg, bold: true, mono: true);
+                AddCell(row, 3, $"{s.DifficultyClass} · {s.PageCount} 页", p.Sub);
+                AddCell(row, 4, ApiValueHelpers.FormatYuan(s.GrossAmount), p.Fg, bold: true, mono: true, right: true);
+                AddPill(row, 5, s.Status, p);
+
+                var delBtn = UiHelpers.QuietButton("删除", p, S(11), false, () =>
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await _store.Api.WorkbenchSettlement.DeleteSupplementAsync(cap.Id, "管理员删除补录记录");
+                            _store.ShowToast($"已删除补录 #{cap.Id}", "checkmark");
+                            _ = _store.RefreshActiveSettlementTabAsync();
+                        }
+                        catch (Exception ex) { _store.ShowToast($"删除失败：{ex.Message}", "warn"); }
+                    });
+                });
+                Grid.SetColumn(delBtn, 6);
+                row.Children.Add(delBtn);
+                table.Children.Add(WrapRow(row, i < _store.SettlementSupplements.Count - 1, p));
+            }
+        }
+        root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+    }
+
+    // =========================================================================
+    // Tab 5: 计件统计与多 Sheet .xlsx 导出
+    // =========================================================================
+    private void BuildStatsReportTab(StackPanel root, ThemePalette p)
+    {
+        var bar = new Grid { ColumnSpacing = 10 };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var filters = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (var (fk, fl) in new[] { ("all", "全部人员"), ("fulltime", "仅全职"), ("parttime", "仅兼职") })
+        {
+            var cap = fk;
+            filters.Children.Add(UiHelpers.QuietButton(fl, p, S(12), _store.SettleStatsWorkerFilter == fk, () =>
+            {
+                _store.SettleStatsWorkerFilter = cap;
+                Rebuild();
+            }));
+        }
+        bar.Children.Add(filters);
+
+        var expBtn = UiHelpers.PrimaryButton("导出计件统计多 Sheet (.xlsx)", p, S(12), () => _ = ExportSettlementReportXlsxAsync());
+        Grid.SetColumn(expBtn, 1);
+        bar.Children.Add(expBtn);
+        root.Children.Add(bar);
+
+        var report = _store.CurrentSettlementReport;
+        if (report == null)
+        {
+            root.Children.Add(UiHelpers.Card(EmptyHint("暂无该月计件统计报表。", p), p));
+            return;
+        }
+
+        if (report.Totals is { } tot)
+        {
+            root.Children.Add(OperationsViews.BuildMetricsRow([
+                ("总计件/总页数", $"{tot.ItemCount} / {tot.PageCount}", $"{report.BusinessMonth} · {tot.OrderCount} 单", true),
+                ("计件毛总额", ApiValueHelpers.FormatYuan(tot.GrossAmount), $"系数合计 {tot.MonthlyCoefficient:F2}", false),
+                ("质检实际扣款", ApiValueHelpers.FormatYuan(tot.QualityActualDeductionAmount), $"出错 {tot.ErrorCount} 次 · 出错率 {tot.MonthlyErrorRate * 100:F2}%", false),
+                ("应发净额合计", ApiValueHelpers.FormatYuan(tot.ActualNetAmount > 0 ? tot.ActualNetAmount : tot.NetAmount), "含福利/补录/调整", false)
+            ], p, S));
+        }
+
+        var rows = report.Rows.Where(r => _store.SettleStatsWorkerFilter == "all" || string.Equals(r.WorkerType, _store.SettleStatsWorkerFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        var table = new StackPanel();
+        table.Children.Add(MakeTableHeader([("设计师 / 工种职级", 1.6, false), ("行类型", 0.7, false), ("件/页", 0.8, true), ("月系数", 0.7, true), ("出错率", 0.8, true), ("毛额", 0.9, true), ("实发净额", 1.0, true)], p));
+        if (rows.Count == 0)
+        {
+            table.Children.Add(EmptyHint("当前筛选条件下无统计数据。", p));
+        }
+        else
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                var row = MakeRow([1.6, 0.7, 0.8, 0.7, 0.8, 0.9, 1.0]);
+                row.Children.Add(Cell($"{r.CreatorName} ({WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} · {r.JobGrade})", p.Fg, bold: true));
+                AddCell(row, 1, r.RowType == "supplement_piecework" ? "补录" : (r.RowType == "total" ? "合计" : "常规"), p.Sub);
+                AddCell(row, 2, $"{r.ItemCount}/{r.PageCount}", p.Fg, mono: true, right: true);
+                AddCell(row, 3, r.MonthlyCoefficient.ToString("F2"), p.Sub, mono: true, right: true);
+                AddCell(row, 4, $"{r.MonthlyErrorRate * 100:F2}%", r.MonthlyErrorRate > 0.05m ? p.Bad : p.Sub, mono: true, right: true);
+                AddCell(row, 5, ApiValueHelpers.FormatYuan(r.GrossAmount), p.Sub, mono: true, right: true);
+                AddCell(row, 6, ApiValueHelpers.FormatYuan(r.ActualNetAmount > 0 ? r.ActualNetAmount : r.NetAmount), p.Fg, bold: true, mono: true, right: true);
+                table.Children.Add(WrapRow(row, i < rows.Count - 1, p));
+            }
+        }
+        root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+    }
+
+    // =========================================================================
+    // Tab 6: 计价与重算（5 类规则 + supersede + reprice-batch 两步安全流）
+    // =========================================================================
+    private void BuildPricingAndRepriceTab(StackPanel root, ThemePalette p)
+    {
+        var subRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (var (sk, sl) in new[]
+        {
+            ("price_matrix", $"单价矩阵 ({_store.PricingMatrixRows.Count})"),
+            ("difficulty", $"难度等级 ({_store.PricingDifficultyClasses.Count})"),
+            ("deduction", $"扣款规则 ({_store.PricingDeductionRules.Count})"),
+            ("welfare", $"福利补贴 ({_store.PricingWelfareRules.Count})"),
+            ("promo", $"促销加价券 ({_store.PricingPromoCoupons.Count})"),
+            ("reprice", "批量重算 (预检/确认)")
+        })
+        {
+            var cap = sk;
+            subRow.Children.Add(UiHelpers.QuietButton(sl, p, S(11.5), _store.SettlePricingSubTab == sk, () => _store.SetSettlePricingSubTab(cap)));
+        }
+        root.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = subRow });
+
+        if (_store.SettlePricingSubTab == "price_matrix")
+        {
+            root.Children.Add(UiHelpers.PrimaryButton("+ 新建单价矩阵规则", p, S(12), () =>
+            {
+                if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateOrSupersedePriceMatrixDialogAsync(_store, XamlRoot);
+            }));
+
+            var table = new StackPanel();
+            table.Children.Add(MakeTableHeader([("ID / 工种职级", 1.4, false), ("难度", 0.7, false), ("单价", 0.9, true), ("生效区间", 1.4, false), ("状态", 0.7, false), ("操作", 1.7, false)], p));
+            for (var i = 0; i < _store.PricingMatrixRows.Count; i++)
+            {
+                var r = _store.PricingMatrixRows[i];
+                var cap = r;
+                var row = MakeRow([1.4, 0.7, 0.9, 1.4, 0.7, 1.7]);
+                row.Children.Add(Cell($"#{r.Id} · {WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} / {r.JobGrade}", p.Fg, bold: true));
+                AddCell(row, 1, r.DifficultyClass, p.Fg, mono: true);
+                AddCell(row, 2, ApiValueHelpers.FormatYuan(r.UnitPrice), p.Fg, bold: true, mono: true, right: true);
+                AddCell(row, 3, $"{r.EffectiveFrom} ~ {r.EffectiveTo ?? "长期"}", p.Sub, mono: true);
+                AddPill(row, 4, r.Enabled ? "启用" : "停用", p);
+
+                var ops = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                ops.Children.Add(UiHelpers.QuietButton("版本替代", p, S(11), false, () =>
+                {
+                    if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateOrSupersedePriceMatrixDialogAsync(_store, XamlRoot, cap);
+                }));
+                ops.Children.Add(UiHelpers.QuietButton(r.Enabled ? "停用" : "启用", p, S(11), false, () =>
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await _store.Api.WorkbenchPricing.SetPriceMatrixEnabledAsync(cap.Id, !cap.Enabled, "客户端切换规则状态");
+                            _ = _store.RefreshActiveSettlementTabAsync();
+                        }
+                        catch (Exception ex) { _store.ShowToast($"切换失败：{ex.Message}", "warn"); }
+                    });
+                }));
+                Grid.SetColumn(ops, 5);
+                row.Children.Add(ops);
+                table.Children.Add(WrapRow(row, i < _store.PricingMatrixRows.Count - 1, p));
+            }
+            root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+        }
+        else if (_store.SettlePricingSubTab == "difficulty")
+        {
+            root.Children.Add(UiHelpers.PrimaryButton("+ 新建难度等级", p, S(12), () =>
+            {
+                if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateDifficultyClassDialogAsync(_store, XamlRoot);
+            }));
+            var table = new StackPanel();
+            table.Children.Add(MakeTableHeader([("代码", 0.8, false), ("名称", 1.4, false), ("难度系数", 0.9, true), ("说明", 1.8, false), ("状态", 0.8, false)], p));
+            for (var i = 0; i < _store.PricingDifficultyClasses.Count; i++)
+            {
+                var d = _store.PricingDifficultyClasses[i];
+                var row = MakeRow([0.8, 1.4, 0.9, 1.8, 0.8]);
+                row.Children.Add(Cell(d.Code, p.Fg, bold: true, mono: true));
+                AddCell(row, 1, d.Name, p.Fg);
+                AddCell(row, 2, d.DifficultyCoefficient.ToString("F2"), p.Fg, mono: true, right: true);
+                AddCell(row, 3, d.Description ?? "—", p.Sub);
+                AddPill(row, 4, d.Enabled ? "启用" : "停用", p);
+                table.Children.Add(WrapRow(row, i < _store.PricingDifficultyClasses.Count - 1, p));
+            }
+            root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+        }
+        else if (_store.SettlePricingSubTab == "deduction")
+        {
+            var table = new StackPanel();
+            table.Children.Add(MakeTableHeader([("ID / 工种职级", 1.5, false), ("难度", 0.7, false), ("单次扣款", 1.0, true), ("生效区间", 1.5, false), ("状态", 0.8, false), ("操作", 0.9, false)], p));
+            for (var i = 0; i < _store.PricingDeductionRules.Count; i++)
+            {
+                var r = _store.PricingDeductionRules[i];
+                var cap = r;
+                var row = MakeRow([1.5, 0.7, 1.0, 1.5, 0.8, 0.9]);
+                row.Children.Add(Cell($"#{r.Id} · {WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} / {r.JobGrade}", p.Fg, bold: true));
+                AddCell(row, 1, r.DifficultyClass, p.Fg, mono: true);
+                AddCell(row, 2, ApiValueHelpers.FormatYuan(r.DeductionAmount), p.Bad, bold: true, mono: true, right: true);
+                AddCell(row, 3, $"{r.EffectiveFrom} ~ {r.EffectiveTo ?? "长期"}", p.Sub, mono: true);
+                AddPill(row, 4, r.Enabled ? "启用" : "停用", p);
+                var toggleBtn = UiHelpers.QuietButton(r.Enabled ? "停用" : "启用", p, S(11), false, () =>
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await _store.Api.WorkbenchPricing.SetDeductionRuleEnabledAsync(cap.Id, !cap.Enabled); _ = _store.RefreshActiveSettlementTabAsync(); }
+                        catch (Exception ex) { _store.ShowToast($"操作失败：{ex.Message}", "warn"); }
+                    });
+                });
+                Grid.SetColumn(toggleBtn, 5);
+                row.Children.Add(toggleBtn);
+                table.Children.Add(WrapRow(row, i < _store.PricingDeductionRules.Count - 1, p));
+            }
+            root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+        }
+        else if (_store.SettlePricingSubTab == "welfare")
+        {
+            var table = new StackPanel();
+            table.Children.Add(MakeTableHeader([("规则名称", 1.6, false), ("工种 / 职级", 1.2, false), ("类型", 0.9, false), ("金额", 0.9, true), ("状态", 0.8, false), ("操作", 0.9, false)], p));
+            for (var i = 0; i < _store.PricingWelfareRules.Count; i++)
+            {
+                var r = _store.PricingWelfareRules[i];
+                var cap = r;
+                var row = MakeRow([1.6, 1.2, 0.9, 0.9, 0.8, 0.9]);
+                row.Children.Add(Cell(r.RuleName, p.Fg, bold: true));
+                AddCell(row, 1, $"{WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} / {r.JobGrade}", p.Sub);
+                AddCell(row, 2, r.RuleType, p.Sub, mono: true);
+                AddCell(row, 3, ApiValueHelpers.FormatYuan(r.Amount), p.Fg, bold: true, mono: true, right: true);
+                AddPill(row, 4, r.Enabled ? "启用" : "停用", p);
+                var toggleBtn = UiHelpers.QuietButton(r.Enabled ? "停用" : "启用", p, S(11), false, () =>
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await _store.Api.WorkbenchPricing.SetWelfareRuleEnabledAsync(cap.Id, !cap.Enabled); _ = _store.RefreshActiveSettlementTabAsync(); }
+                        catch (Exception ex) { _store.ShowToast($"操作失败：{ex.Message}", "warn"); }
+                    });
+                });
+                Grid.SetColumn(toggleBtn, 5);
+                row.Children.Add(toggleBtn);
+                table.Children.Add(WrapRow(row, i < _store.PricingWelfareRules.Count - 1, p));
+            }
+            root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+        }
+        else if (_store.SettlePricingSubTab == "promo")
+        {
+            var table = new StackPanel();
+            table.Children.Add(MakeTableHeader([("券码 / 名称", 1.6, false), ("模式 / 幅度", 1.2, false), ("适用工种难度", 1.3, false), ("状态", 0.8, false), ("操作", 0.9, false)], p));
+            for (var i = 0; i < _store.PricingPromoCoupons.Count; i++)
+            {
+                var r = _store.PricingPromoCoupons[i];
+                var cap = r;
+                var row = MakeRow([1.6, 1.2, 1.3, 0.8, 0.9]);
+                row.Children.Add(Cell($"{r.CouponCode} · {r.CouponName}", p.Fg, bold: true));
+                var valStr = r.Amount.HasValue ? $"+¥{r.Amount.Value:F2}" : (r.Percent.HasValue ? $"+{r.Percent.Value:F1}%" : "—");
+                AddCell(row, 1, $"{r.Mode} {valStr}", p.Fg, mono: true);
+                AddCell(row, 2, $"{WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} / {r.JobGrade} / {r.DifficultyClass}", p.Sub);
+                AddPill(row, 3, r.Enabled ? "启用" : "停用", p);
+                var toggleBtn = UiHelpers.QuietButton(r.Enabled ? "停用" : "启用", p, S(11), false, () =>
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await _store.Api.WorkbenchPricing.SetPromoCouponEnabledAsync(cap.Id, !cap.Enabled); _ = _store.RefreshActiveSettlementTabAsync(); }
+                        catch (Exception ex) { _store.ShowToast($"操作失败：{ex.Message}", "warn"); }
+                    });
+                });
+                Grid.SetColumn(toggleBtn, 4);
+                row.Children.Add(toggleBtn);
+                table.Children.Add(WrapRow(row, i < _store.PricingPromoCoupons.Count - 1, p));
+            }
+            root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+        }
+        else
+        {
+            // 批量重算（两步安全流：Preview -> Confirm）
+            var form = new StackPanel { Spacing = 10 };
+            form.Children.Add(new TextBlock { Text = "批量重算安全流程（第一步：预检影响范围与差额；第二步：凭 preview_token 确认重算）", FontSize = S(13.5), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+            var ruleIdBox = new TextBox { Header = "目标单价规则 ID", Text = _store.PricingMatrixRows.FirstOrDefault()?.Id.ToString() ?? "" };
+            var monthBox = new TextBox { Header = "业务月份 (YYYY-MM)", Text = _store.SettleBusinessMonth };
+            var includePricedChk = new CheckBox { Content = "包含已计价记录（重算已有价格）", IsChecked = true };
+            form.Children.Add(ruleIdBox);
+            form.Children.Add(monthBox);
+            form.Children.Add(includePricedChk);
+
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            btns.Children.Add(UiHelpers.PrimaryButton("1. 执行重算预检", p, S(12), () =>
+            {
+                if (!long.TryParse(ruleIdBox.Text.Trim(), out var rid))
+                {
+                    _store.ShowToast("请输入有效的单价规则 ID", "warn");
+                    return;
+                }
+                _ = _store.RunBatchRepricePreviewAsync(new BatchRepriceScopeDto
+                {
+                    RuleId = rid,
+                    BusinessMonth = monthBox.Text.Trim(),
+                    IncludePriced = includePricedChk.IsChecked == true
+                });
+            }));
+
+            if (_store.LastBatchRepricePreview is { } prev)
+            {
+                btns.Children.Add(UiHelpers.PrimaryButton($"2. 确认执行重算 ({prev.Count} 条 · 差额 {ApiValueHelpers.FormatYuan(prev.NewGross - prev.OldGross)})", p, S(12), () =>
+                {
+                    _ = _store.ConfirmBatchRepriceAsync();
+                }));
+            }
+            form.Children.Add(btns);
+
+            if (_store.LastBatchRepricePreview is { } pInfo)
+            {
+                form.Children.Add(new TextBlock
+                {
+                    Text = $"预检结果：影响 {pInfo.Count} 条 · 原总额 {ApiValueHelpers.FormatYuan(pInfo.OldGross)} -> 新总额 {ApiValueHelpers.FormatYuan(pInfo.NewGross)}（Token 有效期内点击确认）",
+                    FontFamily = FontCatalog.MonospaceFont,
+                    FontSize = S(12),
+                    Foreground = UiHelpers.Brush(p.AccentFg)
+                });
+            }
+
+            root.Children.Add(UiHelpers.Card(form, p));
+        }
+    }
+
+    // =========================================================================
+    // Tab 7: 定级与审计（工作台人员档案定级 + 结算可见性切换 + 删除溯源导出）
+    // =========================================================================
+    private void BuildProfilesAndAuditTab(StackPanel root, ThemePalette p)
+    {
+        var searchBar = new Grid { ColumnSpacing = 8 };
+        searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var qBox = new TextBox { PlaceholderText = "搜索姓名、人员编号或职级...", Text = _store.SettleProfilesQuery };
+        qBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.Enter) { _store.SettleProfilesQuery = qBox.Text.Trim(); _ = _store.RefreshActiveSettlementTabAsync(); }
+        };
+        searchBar.Children.Add(qBox);
+        var qBtn = UiHelpers.QuietButton("搜索人员", p, S(12), false, () => { _store.SettleProfilesQuery = qBox.Text.Trim(); _ = _store.RefreshActiveSettlementTabAsync(); });
+        Grid.SetColumn(qBtn, 1);
+        searchBar.Children.Add(qBtn);
+        var traceExpBtn = UiHelpers.PrimaryButton("导出删除溯源 (.xlsx)", p, S(12), () => _ = ExportDeletionTraceAsync());
+        Grid.SetColumn(traceExpBtn, 2);
+        searchBar.Children.Add(traceExpBtn);
+        root.Children.Add(searchBar);
+
+        // 人员定级表
+        var table = new StackPanel();
+        table.Children.Add(MakeTableHeader([("姓名 / 编号", 1.5, false), ("工种 / 职级", 1.1, false), ("收款信息", 0.9, false), ("客户端结算可见", 1.1, false), ("操作", 1.5, false)], p));
+        for (var i = 0; i < _store.WorkbenchProfiles.Count; i++)
+        {
+            var prof = _store.WorkbenchProfiles[i];
+            var cap = prof;
+            var row = MakeRow([1.5, 1.1, 0.9, 1.1, 1.5]);
+            row.Children.Add(Cell($"{prof.RealName} ({prof.PersonnelNo ?? $"UID {prof.UserId}"})", p.Fg, bold: true));
+            AddCell(row, 1, $"{WorkspaceStore.MapWorkerTypeLabel(prof.WorkerType)} · {prof.JobGrade}", p.Sub);
+            AddPill(row, 2, prof.PiiCompleted ? "已完善" : "待完善", p);
+            var vis = prof.SettlementVisible != false;
+            AddPill(row, 3, vis ? "可见" : "已隐藏", p);
+
+            var ops = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            ops.Children.Add(UiHelpers.QuietButton("编辑定级", p, S(11), false, () =>
+            {
+                if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowEditProfileDialogAsync(_store, XamlRoot, cap);
+            }));
+            ops.Children.Add(UiHelpers.QuietButton(vis ? "隐藏金额" : "恢复可见", p, S(11), false, () =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await _store.Api.WorkbenchAdmin.SetSettlementVisibilityAsync(cap.UserId, !vis);
+                        _store.ShowToast($"已将「{cap.RealName}」结算页设为{(!vis ? "可见" : "隐藏")}", "checkmark");
+                        _ = _store.RefreshActiveSettlementTabAsync();
+                    }
+                    catch (Exception ex) { _store.ShowToast($"切换可见性失败：{ex.Message}", "warn"); }
+                });
+            }));
+            Grid.SetColumn(ops, 4);
+            row.Children.Add(ops);
+            table.Children.Add(WrapRow(row, i < _store.WorkbenchProfiles.Count - 1, p));
+        }
+        root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
+
+        // 审计日志与删除溯源
+        root.Children.Add(new TextBlock { Text = "近期操作审计与删除溯源日志", FontSize = S(14), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+        var evTable = new StackPanel();
+        evTable.Children.Add(MakeTableHeader([("时间", 1.2, false), ("操作人", 0.9, false), ("事件类型", 1.2, false), ("原因 / 删除溯源", 2.2, false)], p));
+        for (var i = 0; i < _store.WorkbenchAuditEvents.Count; i++)
+        {
+            var ev = _store.WorkbenchAuditEvents[i];
+            var row = MakeRow([1.2, 0.9, 1.2, 2.2]);
+            row.Children.Add(Cell(ev.CreatedAt, p.Muted, mono: true));
+            AddCell(row, 1, ev.ActorDisplayName ?? ev.ActorUsername ?? "-", p.Fg);
+            AddCell(row, 2, ev.EventType, p.Sub, mono: true);
+            var trace = ev.DeletionTrace != null
+                ? $"[删溯] {ev.DeletionTrace.SubmissionNo} {ev.DeletionTrace.Filename} ({ev.DeletionTrace.BusinessMonth}) · {ev.Reason}"
+                : ev.Reason;
+            AddCell(row, 3, trace, p.Fg);
+            evTable.Children.Add(WrapRow(row, i < _store.WorkbenchAuditEvents.Count - 1, p));
+        }
+        root.Children.Add(UiHelpers.Card(evTable, p, new Thickness(0)));
+    }
+
+    // ---- 导出与导入辅助 ----
+
+    private async Task ImportSupplementsExcelAsync()
+    {
+        var picker = new FileOpenPicker();
+        picker.FileTypeFilter.Add(".xlsx");
+        picker.FileTypeFilter.Add(".xls");
+        InitializeWithWindow.Initialize(picker, _hwnd);
+        var file = await picker.PickSingleFileAsync();
+        if (file == null) return;
+        try
+        {
+            var bytes = await File.ReadAllBytesAsync(file.Path);
+            var res = await _store.Api.WorkbenchSettlement.ImportSupplementsExcelAsync(_store.SettleBusinessMonth, file.Name, bytes);
+            _store.ShowToast($"补录导入完成：成功 {res?.Created.Count ?? 0} 条，失败 {res?.Failures.Count ?? 0} 条", "checkmark");
+            _ = _store.RefreshActiveSettlementTabAsync();
+        }
+        catch (Exception ex) { _store.ShowToast($"导入补录 Excel 失败：{ex.Message}", "warn"); }
+    }
+
+    private async Task ExportBatchPayrollAsync(SettlementBatchDetailDto detail)
+    {
+        try
+        {
+            var sheet = new SheetSpec(
+                "批次工资单",
+                ["人员编号", "UID", "姓名", "工种", "类型", "件数", "页数", "毛额", "出错数", "理论扣款", "实际扣款", "福利", "补录", "调整", "实发净额"],
+                detail.PayrollRows.Select(r => (IReadOnlyList<string>)
+                [
+                    r.PersonnelNo ?? "", r.PayeeUserId.ToString(), r.PayeeName ?? "", WorkspaceStore.MapWorkerTypeLabel(r.WorkerType),
+                    r.RowType, r.ItemCount.ToString(), r.PageCount.ToString(), r.GrossAmount.ToString("F2"), r.ErrorCount.ToString(),
+                    r.DeductionAmount.ToString("F2"), (r.QualityActualDeductionAmount ?? r.DeductionAmount).ToString("F2"),
+                    r.WelfareAmount.ToString("F2"), r.SupplementAmount.ToString("F2"), r.AdjustmentAmount.ToString("F2"),
+                    (r.ActualNetAmount ?? r.NetAmount).ToString("F2")
+                ]).ToList());
+            var bytes = SpreadsheetExportHelper.BuildXlsx([sheet]);
+            var path = SaveToDownloads($"工资单_{detail.Batch?.BatchNo ?? _store.SettleBusinessMonth}_{DateTime.Now:HHmmss}.xlsx", bytes);
+            _store.ShowToast($"已导出批次工资单：{path}", "checkmark");
+            WorkspaceStore.OpenLocalPathInExplorer(path);
+        }
+        catch (Exception ex) { _store.ShowToast($"导出失败：{ex.Message}", "warn"); }
+        await Task.CompletedTask;
+    }
+
+    private async Task ExportSettlementReportXlsxAsync()
+    {
+        var report = _store.CurrentSettlementReport;
+        if (report == null) { _store.ShowToast("暂无可导出的报表数据", "info"); return; }
+        try
+        {
+            var summarySheet = new SheetSpec(
+                "计件统计汇总",
+                ["人员编号", "姓名", "工种", "职级", "类型", "单数", "件数", "页数", "月系数", "贡献率", "出错率", "毛额", "实际扣款", "福利", "调整", "实发净额"],
+                report.Rows.Select(r => (IReadOnlyList<string>)
+                [
+                    r.PersonnelNo, r.CreatorName, WorkspaceStore.MapWorkerTypeLabel(r.WorkerType), r.JobGrade, r.RowType,
+                    r.OrderCount.ToString(), r.ItemCount.ToString(), r.PageCount.ToString(), r.MonthlyCoefficient.ToString("F2"),
+                    $"{r.MonthlyContributionRate * 100:F2}%", $"{r.MonthlyErrorRate * 100:F2}%", r.GrossAmount.ToString("F2"),
+                    r.QualityActualDeductionAmount.ToString("F2"), r.WelfareAmount.ToString("F2"), r.AdjustmentAmount.ToString("F2"),
+                    (r.ActualNetAmount > 0 ? r.ActualNetAmount : r.NetAmount).ToString("F2")
+                ]).ToList());
+
+            var diffRows = new List<IReadOnlyList<string>>();
+            foreach (var r in report.Rows)
+            {
+                foreach (var dm in r.DifficultyMetrics)
+                {
+                    diffRows.Add([
+                        r.PersonnelNo, r.CreatorName, dm.DifficultyClass, dm.DifficultyCoefficient.ToString("F2"),
+                        dm.OrderCount.ToString(), dm.ItemCount.ToString(), dm.PageCount.ToString(),
+                        dm.GrossAmount.ToString("F2"), dm.ErrorCount.ToString(), dm.DeductionAmount.ToString("F2")
+                    ]);
+                }
+            }
+            var detailSheet = new SheetSpec(
+                "难度等级明细",
+                ["人员编号", "姓名", "难度", "系数", "单数", "件数", "页数", "毛额", "出错数", "扣款"],
+                diffRows);
+
+            var bytes = SpreadsheetExportHelper.BuildXlsx([summarySheet, detailSheet]);
+            var path = SaveToDownloads($"计件统计_{report.BusinessMonth}_{DateTime.Now:HHmmss}.xlsx", bytes);
+            _store.ShowToast($"已导出计件统计多 Sheet 报表：{path}", "checkmark");
+            WorkspaceStore.OpenLocalPathInExplorer(path);
+        }
+        catch (Exception ex) { _store.ShowToast($"导出统计报表失败：{ex.Message}", "warn"); }
+        await Task.CompletedTask;
+    }
+
+    private async Task ExportErrorImportTemplateAsync()
+    {
+        try
+        {
+            var sheet = new SheetSpec(
+                "出错记录导入模板",
+                ["姓名", "发生日期", "难度等级", "出错次数", "问题描述", "单号", "文件名"],
+                [["张三", $"{_store.SettleBusinessMonth}-15", "A", "1", "尺寸核对偏差", "ORD20261201", "示例.psd"]]);
+            var bytes = SpreadsheetExportHelper.BuildXlsx([sheet]);
+            var path = SaveToDownloads($"出错记录标准模板_{_store.SettleBusinessMonth}.xlsx", bytes);
+            _store.ShowToast($"已生成出错记录模板：{path}", "checkmark");
+            WorkspaceStore.OpenLocalPathInExplorer(path);
+        }
+        catch (Exception ex) { _store.ShowToast($"生成模板失败：{ex.Message}", "warn"); }
+        await Task.CompletedTask;
+    }
+
+    private async Task ExportDeletionTraceAsync()
+    {
+        try
+        {
+            var traces = _store.WorkbenchAuditEvents.Where(e => e.DeletionTrace != null || e.EventType.Contains("delete", StringComparison.OrdinalIgnoreCase) || e.EventType.Contains("void", StringComparison.OrdinalIgnoreCase)).ToList();
+            var sheet = new SheetSpec(
+                "删除溯源记录",
+                ["事件ID", "时间", "操作人", "事件类型", "提交单号", "月份", "难度", "单号", "文件名", "相对路径", "原因"],
+                traces.Select(e => (IReadOnlyList<string>)
+                [
+                    e.Id.ToString(), e.CreatedAt, e.ActorDisplayName ?? e.ActorUsername ?? "", e.EventType,
+                    e.DeletionTrace?.SubmissionNo ?? "", e.DeletionTrace?.BusinessMonth ?? "", e.DeletionTrace?.DifficultyClass ?? "",
+                    e.DeletionTrace?.OrderNo ?? "", e.DeletionTrace?.Filename ?? "", e.DeletionTrace?.RelativePath ?? "", e.Reason
+                ]).ToList());
+            var bytes = SpreadsheetExportHelper.BuildXlsx([sheet]);
+            var path = SaveToDownloads($"删除溯源审计_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx", bytes);
+            _store.ShowToast($"已导出删除溯源（{traces.Count} 条）：{path}", "checkmark");
+            WorkspaceStore.OpenLocalPathInExplorer(path);
+        }
+        catch (Exception ex) { _store.ShowToast($"导出删除溯源失败：{ex.Message}", "warn"); }
+        await Task.CompletedTask;
+    }
+
+    private static string SaveToDownloads(string fileName, byte[] bytes)
+    {
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "YongboOA");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, WorkspaceStore.SanitizeLocalFileName(fileName));
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
+    // ---- 表格布局助手 ----
+
+    private Grid MakeRow(double[] weights)
+    {
+        var g = new Grid { ColumnSpacing = 12, Padding = new Thickness(14, 10, 14, 10) };
+        foreach (var w in weights) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w, GridUnitType.Star) });
+        return g;
+    }
+
+    private Border MakeTableHeader((string Title, double Weight, bool Right)[] cols, ThemePalette p)
+    {
+        var g = MakeRow(cols.Select(c => c.Weight).ToArray());
+        for (var i = 0; i < cols.Length; i++)
+        {
+            var tb = new TextBlock
+            {
+                Text = cols[i].Title,
+                FontSize = S(11),
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiHelpers.Brush(p.Muted),
+                HorizontalAlignment = cols[i].Right ? HorizontalAlignment.Right : HorizontalAlignment.Left
+            };
+            Grid.SetColumn(tb, i);
+            g.Children.Add(tb);
+        }
+        return new Border
+        {
+            Background = UiHelpers.Brush(12, 128, 128, 128),
+            BorderBrush = UiHelpers.Brush(p.Line),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = g
+        };
+    }
+
+    private TextBlock Cell(string text, RgbColor color, bool bold = false, bool mono = false, bool right = false) => new()
+    {
+        Text = text,
+        FontSize = S(12),
+        FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+        FontFamily = mono ? FontCatalog.MonospaceFont : FontCatalog.Resolve(AppFont.Hei),
+        Foreground = UiHelpers.Brush(color),
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+        TextTrimming = TextTrimming.CharacterEllipsis
+    };
+
+    private void AddCell(Grid row, int col, string text, RgbColor color, bool bold = false, bool mono = false, bool right = false)
+    {
+        var tb = Cell(text, color, bold, mono, right);
+        Grid.SetColumn(tb, col);
+        row.Children.Add(tb);
+    }
+
+    private void AddPill(Grid row, int col, string text, ThemePalette p)
+    {
+        var wrap = new Border { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left, Child = UiHelpers.StatusPill(text, p, S(10)) };
+        Grid.SetColumn(wrap, col);
+        row.Children.Add(wrap);
+    }
+
+    private static Border WrapRow(Grid row, bool hasBorder, ThemePalette p) => new()
+    {
+        BorderBrush = hasBorder ? UiHelpers.Brush(p.Line) : new SolidColorBrush(Colors.Transparent),
+        BorderThickness = hasBorder ? new Thickness(0, 0, 0, 1) : new Thickness(0),
+        Child = row
+    };
+
+    private TextBlock EmptyHint(string text, ThemePalette p) => new()
+    {
+        Text = text,
+        FontSize = S(12.5),
+        Foreground = UiHelpers.Brush(p.Muted),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        Margin = new Thickness(14, 24, 14, 24)
+    };
+}

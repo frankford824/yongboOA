@@ -199,15 +199,38 @@ public sealed record SalesPoint(string DateLabel, int Value, string AmountText, 
 
 public sealed class UploadItem
 {
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "";
+    public string RelativePath { get; set; } = "";
     public string Size { get; set; } = "";
+    public long SizeBytes { get; set; }
     public double Progress { get; set; }
-    public string State { get; set; } = "上传中";
+    public string State { get; set; } = "等待中";
     public int FailAt { get; set; }
     public string? SourcePath { get; set; }
     public string? UploadSessionId { get; set; }
+    public string? UploadBatchId { get; set; }
+    public bool IsFolderUpload { get; set; }
     public long? UploadDirectoryId { get; set; }
+    public string? DifficultyClass { get; set; }
+    public string? OrderNo { get; set; }
     public long? BackendFileId { get; set; }
+    public long? SubmissionId { get; set; }
+    public string? ErrorMessage { get; set; }
+}
+
+public sealed class DownloadTransferItem
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string FileName { get; set; } = "";
+    public string SourceUrl { get; set; } = "";
+    public string? SavePath { get; set; }
+    public long FileSize { get; set; }
+    public double Progress { get; set; }
+    public string State { get; set; } = "下载中";
+    public string DeliveryChannel { get; set; } = "云端";
+    public string? ErrorMessage { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
 }
 
 public sealed class NotificationItem

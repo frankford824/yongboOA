@@ -1427,61 +1427,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
 
     private static bool IsPreviewableImageExt(string ext) => ext.Trim().ToUpperInvariant() is "JPG" or "JPEG" or "PNG" or "WEBP" or "GIF" or "BMP";
 
-    public async Task RefreshLiveWorkbenchAsync()
-    {
-        if (!IsLiveConnected) return;
-        if (_moduleLoadingFlags.AddOrUpdate(OaModule.Assets, 1, (_, cur) => cur == 1 ? 2 : 1) == 2) return;
-
-        try
-        {
-            var entryState = LiveSession?.WorkbenchEntry?.State;
-            if (!string.IsNullOrEmpty(entryState) && !string.Equals(entryState, "ready", StringComparison.OrdinalIgnoreCase))
-            {
-                SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(
-                    ModuleAccessState.Restricted,
-                    "当前账号未开通设计资产库",
-                    LiveSession?.WorkbenchEntry?.Message ?? LiveSession?.WorkbenchEntry?.Access?.DeniedReason ?? $"入口状态：{entryState}"));
-                return;
-            }
-
-            if (_liveDriveFiles.Count == 0 && _uploadDirectories.Count == 0)
-                SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(ModuleAccessState.Loading, "正在加载资产目录与网盘文件..."));
-
-            var dirsTask = SafeCallAsync(() => Api.Workbench.ListUploadDirectoriesAsync());
-            var filesTask = Api.Workbench.ListDriveFilesAsync(page: 1, pageSize: 30);
-            await Task.WhenAll(dirsTask, filesTask).ConfigureAwait(false);
-
-            var dirs = dirsTask.Result ?? [];
-            var driveFiles = filesTask.Result.Data;
-            _moduleLastLoaded[OaModule.Assets] = DateTimeOffset.UtcNow;
-
-            RunOnUi(() =>
-            {
-                _uploadDirectories = dirs;
-                if (ActiveUploadDirectoryId == null && dirs.Count > 0)
-                    ActiveUploadDirectoryId = dirs[0].Id;
-                _liveDriveFiles = driveFiles;
-                _moduleBanners[OaModule.Assets] = dirs.Count == 0 && driveFiles.Count == 0
-                    ? new ModuleStatusBanner(ModuleAccessState.Empty, "网盘暂无文件", "可点击右上角选择本地目录上传。")
-                    : new ModuleStatusBanner(ModuleAccessState.Ready, "");
-                ModuleDataChanged?.Invoke(OaModule.Assets);
-            });
-        }
-        catch (YongboApiException ex)
-        {
-            CrashLogger.Log("WorkspaceStore.RefreshLiveWorkbench", ex);
-            SetModuleErrorBanner(OaModule.Assets, ex);
-        }
-        catch (Exception ex)
-        {
-            CrashLogger.Log("WorkspaceStore.RefreshLiveWorkbench", ex);
-            SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(ModuleAccessState.Error, "资产库加载失败", FormatUserFriendlyError(ex)));
-        }
-        finally
-        {
-            _moduleLoadingFlags[OaModule.Assets] = 0;
-        }
-    }
+    public Task RefreshLiveWorkbenchAsync() => RefreshUnifiedAssetsWorkbenchAsync();
 
     public void SetFinanceQueue(string queue)
     {
@@ -1668,138 +1614,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         return Task.CompletedTask;
     }
 
-    public async Task RefreshLiveSettlementAsync()
-    {
-        if (!IsLiveConnected) return;
-        if (_moduleLoadingFlags.AddOrUpdate(OaModule.Settle, 1, (_, cur) => cur == 1 ? 2 : 1) == 2) return;
-
-        try
-        {
-            if (_liveSettlements.Count == 0 && _liveSettlementBatches.Count == 0 && _liveSkuCostReviews.Count == 0)
-                SetModuleBanner(OaModule.Settle, new ModuleStatusBanner(ModuleAccessState.Loading, "正在加载计件结算与成本数据..."));
-
-            var mySettlementTask = SafeCallAsync(() => Api.CostAndSettlement.GetMySettlementAsync());
-            var batchesTask = SafeCallAsync(() => Api.CostAndSettlement.ListSettlementBatchesAsync(page: 1, pageSize: 20));
-            var skuCostsTask = SafeCallAsync(() => Api.CostAndSettlement.ListSkuCostsAsync("pending", pageSize: 30));
-            await Task.WhenAll(mySettlementTask, batchesTask, skuCostsTask).ConfigureAwait(false);
-
-            var mySettlement = mySettlementTask.Result;
-            var batches = batchesTask.Result;
-            var skuCosts = skuCostsTask.Result;
-
-            var rows = new List<SettlementRow>();
-            var batchRecords = new List<SettlementBatchRecord>();
-            var monthRecords = new List<SettlementMonthRecord>();
-            var skuRecords = new List<SkuCostReviewRecord>();
-            decimal confirmedTotal = 0m;
-            decimal pendingTotal = 0m;
-            int totalItems = 0;
-
-            if (mySettlement != null)
-            {
-                foreach (var m in mySettlement.Months)
-                {
-                    totalItems += m.ItemCount;
-                    if (m.Confirmed) confirmedTotal += m.ActualNetAmount > 0 ? m.ActualNetAmount : m.NetAmount;
-                    else pendingTotal += m.NetAmount;
-
-                    var adj = m.WelfareAmount + m.SupplementAmount - m.DeductionAmount;
-                    var st = m.Confirmed ? "已确认" : MapSettlementStatus(m.SettlementState);
-                    monthRecords.Add(new SettlementMonthRecord(
-                        m.BusinessMonth,
-                        m.ItemCount,
-                        m.GrossAmount,
-                        adj,
-                        m.NetAmount,
-                        st));
-
-                    rows.Add(new SettlementRow(
-                        $"{Settings.CurrentUserName} ({m.BusinessMonth})",
-                        Settings.CurrentUserDept,
-                        $"{m.ItemCount} 件",
-                        "—",
-                        ApiValueHelpers.FormatYuan(m.NetAmount),
-                        st));
-                }
-            }
-            if (batches?.Data != null)
-            {
-                foreach (var b in batches.Data)
-                {
-                    var st = MapSettlementStatus(b.Status);
-                    batchRecords.Add(new SettlementBatchRecord(
-                        string.IsNullOrWhiteSpace(b.BatchNo) ? b.BusinessMonth : b.BatchNo,
-                        b.BusinessMonth,
-                        b.ItemCount,
-                        b.GrossAmount,
-                        b.NetAmount,
-                        st));
-                    rows.Add(new SettlementRow(
-                        string.IsNullOrWhiteSpace(b.BatchNo) ? b.BusinessMonth : b.BatchNo,
-                        b.BusinessMonth,
-                        $"{b.ItemCount} 件",
-                        "—",
-                        ApiValueHelpers.FormatYuan(b.NetAmount),
-                        st));
-                }
-            }
-            if (skuCosts?.Data != null)
-            {
-                foreach (var sku in skuCosts.Data)
-                {
-                    var st = sku.Reviewed ? "已确认" : "待复核";
-                    skuRecords.Add(new SkuCostReviewRecord(
-                        sku.SkuCode,
-                        string.IsNullOrWhiteSpace(sku.ProductName) ? sku.SkuCode : sku.ProductName,
-                        string.IsNullOrWhiteSpace(sku.StyleCode) ? "—" : sku.StyleCode,
-                        sku.CostPrice,
-                        sku.ErpCost,
-                        st));
-                }
-            }
-            _moduleLastLoaded[OaModule.Settle] = DateTimeOffset.UtcNow;
-
-            RunOnUi(() =>
-            {
-                _liveSettlements = rows;
-                _liveSettlementBatches = batchRecords;
-                _liveSettlementMonths = monthRecords;
-                _liveSkuCostReviews = skuRecords;
-
-                if (SettleSegment == "结算批次" && batchRecords.Count == 0)
-                {
-                    if (monthRecords.Count > 0) SettleSegment = "个人月度";
-                    else if (skuRecords.Count > 0) SettleSegment = "待审 SKU 成本";
-                }
-
-                SettlementMetrics =
-                [
-                    ("当月预估净额", mySettlement != null ? ApiValueHelpers.FormatYuan(mySettlement.EstimatedNetAmount) : "¥0.00", mySettlement?.CurrentMonth ?? "本月", true),
-                    ("已确认汇总", ApiValueHelpers.FormatYuan(confirmedTotal), $"累计 {totalItems} 件", false),
-                    ("待审 SKU 成本", skuRecords.Count.ToString(), pendingTotal > 0 ? $"待复核 {ApiValueHelpers.FormatYuan(pendingTotal)}" : "成本维护待审", false),
-                    ("结算批次", batchRecords.Count.ToString(), "历史与当月批次", false)
-                ];
-                _moduleBanners[OaModule.Settle] = batchRecords.Count == 0 && monthRecords.Count == 0 && skuRecords.Count == 0
-                    ? new ModuleStatusBanner(ModuleAccessState.Empty, "当前暂无计件结算记录")
-                    : new ModuleStatusBanner(ModuleAccessState.Ready, "");
-                ModuleDataChanged?.Invoke(OaModule.Settle);
-            });
-        }
-        catch (YongboApiException ex)
-        {
-            CrashLogger.Log("WorkspaceStore.RefreshLiveSettlement", ex);
-            SetModuleErrorBanner(OaModule.Settle, ex);
-        }
-        catch (Exception ex)
-        {
-            CrashLogger.Log("WorkspaceStore.RefreshLiveSettlement", ex);
-            SetModuleBanner(OaModule.Settle, new ModuleStatusBanner(ModuleAccessState.Error, "计件结算加载失败", FormatUserFriendlyError(ex)));
-        }
-        finally
-        {
-            _moduleLoadingFlags[OaModule.Settle] = 0;
-        }
-    }
+    public Task RefreshLiveSettlementAsync() => RefreshUnifiedSettlementAsync();
 
     public async Task RefreshLiveDashboardAsync()
     {
@@ -1947,8 +1762,11 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             var oaTask = Api.Transport.AuthMode == ApiAuthMode.UnifiedOaCookie
                 ? SafeCallAsync(() => Api.Finance.GetNotificationsAsync(limit: 20))
                 : Task.FromResult<OaFinanceNotificationsDto?>(null);
+            var wbTask = HasWorkbenchAccess
+                ? SafeCallAsync(() => Api.WorkbenchAdmin.ListNotificationsAsync(limit: 20))
+                : Task.FromResult<ApiCursorEnvelope<WorkbenchNotificationDto>?>(null);
 
-            await Task.WhenAll(mainTask, oaTask).ConfigureAwait(false);
+            await Task.WhenAll(mainTask, oaTask, wbTask).ConfigureAwait(false);
             var list = new List<NotificationItem>();
 
             if (mainTask.Result?.Data != null)
@@ -1991,6 +1809,31 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                         TargetModule = OaModule.Approve,
                         TargetTaskIndex = 0,
                         IsRead = !fn.Unread
+                    });
+                }
+            }
+
+            if (wbTask.Result?.Data != null)
+            {
+                foreach (var wn in wbTask.Result.Data)
+                {
+                    var isSettle = wn.NotificationType.Contains("settlement", StringComparison.OrdinalIgnoreCase)
+                        || wn.NotificationType.Contains("supplement", StringComparison.OrdinalIgnoreCase)
+                        || wn.NotificationType.Contains("price", StringComparison.OrdinalIgnoreCase);
+                    var sub = wn.CreatedAt;
+                    if (wn.Payload is { ValueKind: JsonValueKind.Object } pl && pl.TryGetProperty("message", out var mProp))
+                        sub = $"{mProp.GetString()} · {wn.CreatedAt}";
+                    list.Add(new NotificationItem
+                    {
+                        Id = $"wb-{wn.Id}",
+                        BackendId = wn.Id,
+                        SourceKind = "workbench",
+                        Title = $"[资产工作台] {MapEventTypeLabel(wn.NotificationType)}",
+                        Subtitle = sub,
+                        State = wn.IsRead ? "已读" : "未读",
+                        TargetModule = isSettle ? OaModule.Settle : OaModule.Assets,
+                        TargetTaskIndex = 0,
+                        IsRead = wn.IsRead
                     });
                 }
             }
@@ -2332,82 +2175,13 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
 
     public void AddLocalFilesToUploadQueue(string folderName, IReadOnlyList<(string Name, long SizeBytes, string FullPath)> files)
     {
-        if (!IsLiveConnected) return;
-        if (files.Count == 0) { ShowToast($"「{folderName}」内没有可上传的文件", "warn"); return; }
-
-        var queued = new List<UploadItem>();
-        foreach (var f in files.Take(20))
-        {
-            var item = new UploadItem
-            {
-                Name = f.Name,
-                Size = FormatBytes(f.SizeBytes),
-                Progress = 2,
-                State = "上传中",
-                SourcePath = f.FullPath,
-                UploadDirectoryId = ActiveUploadDirectoryId
-            };
-            Uploads.Add(item);
-            queued.Add(item);
-        }
-        UploadsTicked?.Invoke();
-        ChromeChanged?.Invoke();
-        ShowToast($"已开始直传「{folderName}」内 {queued.Count} 个文件", "upload");
-
-        foreach (var item in queued)
-            _ = ExecuteLiveUploadAsync(item);
-    }
-
-    private async Task ExecuteLiveUploadAsync(UploadItem item)
-    {
-        if (string.IsNullOrWhiteSpace(item.SourcePath) || !File.Exists(item.SourcePath))
-        {
-            RunOnUi(() => { item.State = "失败"; UploadsTicked?.Invoke(); });
-            return;
-        }
-
-        var cts = new CancellationTokenSource();
-        _activeUploadCts[item] = cts;
-        try
-        {
-            await _liveUploadSlots.WaitAsync(cts.Token).ConfigureAwait(false);
-            try
-            {
-                var progress = new Progress<double>(pct =>
-                {
-                    RunOnUi(() => { item.Progress = Math.Clamp(pct, 1, 99); UploadsTicked?.Invoke(); });
-                });
-
-                var completed = await Api.Workbench.UploadLocalFileAsync(
-                    item.SourcePath,
-                    item.UploadDirectoryId ?? ActiveUploadDirectoryId,
-                    progress,
-                    cts.Token).ConfigureAwait(false);
-
-                RunOnUi(() =>
-                {
-                    item.UploadSessionId = completed.SessionId;
-                    item.BackendFileId = completed.Id;
-                    item.Progress = 100;
-                    item.State = "完成";
-                    UploadsTicked?.Invoke();
-                    ChromeChanged?.Invoke();
-                    ShowToast($"「{item.Name}」已上传完成", "checkmark");
-                    if (Settings.SystemNotificationsEnabled)
-                        SystemNotificationRequested?.Invoke("永箔设计资产", $"「{item.Name}」已上传完成");
-                });
-                _ = RefreshLiveWorkbenchAsync();
-            }
-            finally { _liveUploadSlots.Release(); }
-        }
-        catch (OperationCanceledException) { RunOnUi(() => { item.State = "失败"; UploadsTicked?.Invoke(); }); }
-        catch (YongboApiException ex) { RunOnUi(() => { item.State = "失败"; UploadsTicked?.Invoke(); ShowToast($"上传失败：{ex.UserFriendlyMessage}", "warn"); }); }
-        catch (Exception ex) { CrashLogger.Log("WorkspaceStore.ExecuteLiveUpload", ex); RunOnUi(() => { item.State = "失败"; UploadsTicked?.Invoke(); ShowToast($"上传失败：{FormatUserFriendlyError(ex)}", "warn"); }); }
-        finally
-        {
-            _activeUploadCts.TryRemove(item, out _);
-            cts.Dispose();
-        }
+        var candidates = files.Select(f => new LocalUploadCandidate(
+            f.Name,
+            DriveUploadPlanner.NormalizeRelativePath(string.IsNullOrWhiteSpace(folderName) ? f.Name : $"{folderName}/{f.Name}"),
+            f.SizeBytes,
+            f.FullPath,
+            !string.IsNullOrWhiteSpace(folderName))).ToList();
+        QueueLocalCandidatesForUploadAndSubmit(folderName, candidates);
     }
 
     private void CancelAllLiveUploads()
@@ -2420,10 +2194,29 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
     {
         var failed = Uploads.Where(u => u.State == "失败").ToList();
         if (failed.Count == 0) { ShowToast("没有失败项", "info"); return; }
-        foreach (var u in failed) { u.State = "上传中"; u.Progress = 2; }
+
+        // 若已有 UploadSessionId 仅提交单失败，直接补提；否则重新上传并提交
+        var needReupload = failed.Where(u => string.IsNullOrWhiteSpace(u.UploadSessionId)).ToList();
+        var readyToSubmit = failed.Where(u => !string.IsNullOrWhiteSpace(u.UploadSessionId)).ToList();
+
+        foreach (var u in failed) { u.State = "上传中"; u.Progress = 2; u.ErrorMessage = null; }
         UploadsTicked?.Invoke();
         ShowToast($"正在重试 {failed.Count} 个失败文件", "refresh");
-        foreach (var u in failed) _ = ExecuteLiveUploadAsync(u);
+
+        if (needReupload.Count > 0)
+        {
+            _ = ExecuteUploadBatchAndSubmitAsync(
+                needReupload,
+                DriveUploadPlanner.CurrentBusinessMonth(),
+                AssetsUploadDifficultyClass,
+                AssetsUploadOrderNo,
+                AssetsUploadNotes);
+        }
+        if (readyToSubmit.Count > 0)
+        {
+            var sessions = readyToSubmit.Select(u => new UploadedSessionItem(u.Id, u.RelativePath, u.UploadSessionId, u.UploadBatchId, u.UploadBatchId)).ToList();
+            _ = FinalizeSubmissionForSessionsAsync(readyToSubmit, sessions, DriveUploadPlanner.CurrentBusinessMonth(), AssetsUploadDifficultyClass, AssetsUploadOrderNo, AssetsUploadNotes, monthRolloverAck: false);
+        }
     }
 
     public void ClearCompletedUploads()
@@ -2451,6 +2244,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                     try
                     {
                         if (item.SourceKind == "finance") await Api.Finance.MarkNotificationReadAsync(item.BackendId).ConfigureAwait(false);
+                        else if (item.SourceKind == "workbench") await Api.WorkbenchAdmin.MarkNotificationReadAsync(item.BackendId).ConfigureAwait(false);
                         else await Api.Notifications.MarkMainNotificationReadAsync(item.BackendId).ConfigureAwait(false);
                     }
                     catch { }
@@ -2468,7 +2262,12 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         foreach (var n in Notifications) { if (!n.IsRead) { n.IsRead = true; n.State = "已读"; count++; } }
         if (count > 0)
         {
-            _ = Task.Run(async () => { try { await Api.Notifications.MarkAllMainNotificationsReadAsync().ConfigureAwait(false); } catch { } });
+            _ = Task.Run(async () =>
+            {
+                try { await Api.Notifications.MarkAllMainNotificationsReadAsync().ConfigureAwait(false); } catch { }
+                if (HasWorkbenchAccess)
+                    try { await Api.WorkbenchAdmin.MarkAllNotificationsReadAsync().ConfigureAwait(false); } catch { }
+            });
             BadgeCountChanged?.Invoke(UnreadNotificationCount);
             ModuleDataChanged?.Invoke(OaModule.Inbox);
             ChromeChanged?.Invoke();
