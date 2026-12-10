@@ -8,6 +8,7 @@ public enum OaModule: String, CaseIterable, Identifiable, Hashable, Sendable, Co
     case approve
     case tasks
     case assets
+    case delivery
     case settle
     case people
     case dash
@@ -38,24 +39,40 @@ public struct ModuleDescriptor: Equatable, Hashable, Identifiable, Sendable {
 public enum OaModuleCatalog {
     public static let all: [ModuleDescriptor] = [
         ModuleDescriptor(module: .work, key: "work", title: "工作台", sfSymbol: "square.grid.2x2", group: ""),
-        ModuleDescriptor(module: .orders, key: "orders", title: "订单", sfSymbol: "list.bullet.rectangle.portrait", group: "查数"),
-        ModuleDescriptor(module: .recon, key: "recon", title: "对账", sfSymbol: "scalemass", group: "查数"),
-        ModuleDescriptor(module: .goods, key: "goods", title: "供应链 360°", sfSymbol: "shippingbox", group: "查数"),
-        ModuleDescriptor(module: .approve, key: "approve", title: "审批", sfSymbol: "checkmark.seal", group: "办事"),
-        ModuleDescriptor(module: .tasks, key: "tasks", title: "设计任务", sfSymbol: "checklist", group: "办事"),
-        ModuleDescriptor(module: .assets, key: "assets", title: "设计资产", sfSymbol: "photo.stack", group: "办事"),
-        ModuleDescriptor(module: .settle, key: "settle", title: "计件结算", sfSymbol: "yensign.circle", group: "办事"),
-        ModuleDescriptor(module: .people, key: "people", title: "人事花名册", sfSymbol: "person.3", group: "组织与经营"),
-        ModuleDescriptor(module: .dash, key: "dash", title: "经营看板", sfSymbol: "chart.line.uptrend.xyaxis", group: "组织与经营"),
         ModuleDescriptor(module: .im, key: "im", title: "企业消息", sfSymbol: "bubble.left.and.bubble.right", group: "沟通"),
+        ModuleDescriptor(module: .orders, key: "orders", title: "订单与履约", sfSymbol: "list.bullet.rectangle.portrait", group: "电商与供应链"),
+        ModuleDescriptor(module: .recon, key: "recon", title: "店铺对账与盈亏", sfSymbol: "scalemass", group: "电商与供应链"),
+        ModuleDescriptor(module: .goods, key: "goods", title: "供应链与库存", sfSymbol: "shippingbox", group: "电商与供应链"),
+        ModuleDescriptor(module: .tasks, key: "tasks", title: "设计任务", sfSymbol: "checklist", group: "商品视觉与素材"),
+        ModuleDescriptor(module: .assets, key: "assets", title: "成品素材库", sfSymbol: "photo.stack", group: "商品视觉与素材"),
+        ModuleDescriptor(module: .delivery, key: "delivery", title: "定制交稿台", sfSymbol: "tray.and.arrow.up", group: "定制交付与计件"),
+        ModuleDescriptor(module: .settle, key: "settle", title: "计件与结算", sfSymbol: "yensign.circle", group: "定制交付与计件"),
+        ModuleDescriptor(module: .approve, key: "approve", title: "财务审批", sfSymbol: "checkmark.seal", group: "中台与管理"),
+        ModuleDescriptor(module: .people, key: "people", title: "组织与人员", sfSymbol: "person.3", group: "中台与管理"),
+        ModuleDescriptor(module: .dash, key: "dash", title: "经营看板", sfSymbol: "chart.line.uptrend.xyaxis", group: "中台与管理"),
         ModuleDescriptor(module: .inbox, key: "inbox", title: "通知", sfSymbol: "bell", group: "消息")
     ]
 
-    public static let groups: [String] = ["", "沟通", "查数", "办事", "组织与经营"]
+    public static let groups: [String] = ["", "沟通", "电商与供应链", "商品视觉与素材", "定制交付与计件", "中台与管理"]
     public static let specs: [String] = ["60×80 cm", "80×100 cm", "40×60 cm"]
 
     public static func descriptor(for module: OaModule) -> ModuleDescriptor {
         all.first { $0.module == module }!
+    }
+
+    /// 模块对应的应用授权码。工作台、企业消息、通知为基础模块，返回 nil。
+    public static func appCode(for module: OaModule) -> String? {
+        switch module {
+        case .work, .im, .inbox: nil
+        case .orders, .recon, .dash: AppGrantCodes.commerceOrders
+        case .goods: AppGrantCodes.scmInventory
+        case .tasks: AppGrantCodes.designTasks
+        case .assets: AppGrantCodes.materialLibrary
+        case .delivery: AppGrantCodes.customDelivery
+        case .settle: AppGrantCodes.pieceworkSettlement
+        case .approve: AppGrantCodes.financeApproval
+        case .people: AppGrantCodes.orgManagement
+        }
     }
 }
 
@@ -160,7 +177,7 @@ public enum NotificationPriority: Int, Comparable, CaseIterable, Sendable, Codab
     }
 }
 
-public enum NotificationSortMode: String, CaseIterable, Identifiable, Sendable {
+public enum NotificationSortMode: String, CaseIterable, Identifiable, Sendable, Codable {
     case time
     case unread
     case priority
@@ -173,6 +190,76 @@ public enum NotificationSortMode: String, CaseIterable, Identifiable, Sendable {
         case .unread: "未读优先"
         case .priority: "紧急优先"
         }
+    }
+}
+
+public enum InboxFilter: String, CaseIterable, Identifiable, Sendable, Codable {
+    case all
+    case unread
+    case urgentHigh = "urgent_high"
+    case approve
+    case tasks
+    case asset
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .all: "全部"
+        case .unread: "未读"
+        case .urgentHigh: "紧急与重要"
+        case .approve: "审批"
+        case .tasks: "任务"
+        case .asset: "资产与结算"
+        }
+    }
+
+    public func matches(_ item: NotificationItem) -> Bool {
+        switch self {
+        case .all:
+            true
+        case .unread:
+            !item.isRead
+        case .urgentHigh:
+            item.priority == .urgent || item.priority == .high
+        case .approve:
+            item.sourceKind == "finance" || item.targetModule == .approve
+        case .tasks:
+            item.targetModule == .tasks
+        case .asset:
+            item.sourceKind == "workbench"
+                || item.targetModule == .settle
+                || item.targetModule == .assets
+                || item.targetModule == .delivery
+        }
+    }
+}
+
+public struct OaDataAlertRecord: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let detail: String
+    public let severity: String // warning | critical | info
+    public let targetModule: OaModule
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        detail: String,
+        severity: String = "warning",
+        targetModule: OaModule = .recon
+    ) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.severity = severity
+        self.targetModule = targetModule
+    }
+
+    public static func isCostOrProfitText(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let keywords = ["成本", "毛利", "净利", "盈亏", "利润", "cost", "profit", "margin", "gross"]
+        return keywords.contains { lower.contains($0) }
     }
 }
 
@@ -655,7 +742,7 @@ public struct OaReconListingRecord: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct WorkspaceTab: Identifiable, Equatable, Sendable {
+public struct WorkspaceTab: Identifiable, Equatable, Sendable, Codable {
     public var key: String
     public var module: OaModule
     public var taskIndex: Int

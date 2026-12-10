@@ -5,13 +5,16 @@ public final class YongboAPIFacade: Sendable {
     public let transport: YongboHTTPTransport
     public let session: SessionClient
     public let appGrants: AppGrantsClient
+    public let notifications: NotificationAndSearchClient
+    public let realtime: RealtimeClient
 
     public init(
         baseURL: String = "https://oa.yongbo.cloud",
         authMode: ApiAuthMode = .unifiedOaCookie,
         executorFactory: YongboHTTPTransport.ExecutorFactory? = nil,
         traceLogger: YongboHTTPTransport.TraceLogger? = nil,
-        unauthorizedHandler: YongboHTTPTransport.UnauthorizedHandler? = nil
+        unauthorizedHandler: YongboHTTPTransport.UnauthorizedHandler? = nil,
+        realtimeConnector: (any RealtimeSocketConnector)? = nil
     ) {
         let transport = YongboHTTPTransport(
             baseURL: baseURL,
@@ -23,9 +26,12 @@ public final class YongboAPIFacade: Sendable {
         self.transport = transport
         self.session = SessionClient(transport: transport)
         self.appGrants = AppGrantsClient(transport: transport)
+        self.notifications = NotificationAndSearchClient(transport: transport)
+        self.realtime = RealtimeClient(transport: transport, connector: realtimeConnector)
     }
 
     public func reconfigure(baseURL: String, authMode: ApiAuthMode) async {
+        await realtime.stop()
         await transport.reconfigure(baseURL: baseURL, authMode: authMode)
     }
 }

@@ -100,7 +100,7 @@ public struct AppGrantEvaluation: Equatable, Sendable {
         return curIdx >= minIdx
     }
 
-    /// 判断业务导航模块是否应对当前用户可见（对齐最新四域权限矩阵）。
+    /// 判断业务导航模块是否应对当前用户可见（对齐最新 6023fe7 四域 13 模块权限矩阵）。
     public func canAccess(module: OaModule) -> Bool {
         switch module {
         case .work, .im, .inbox:
@@ -112,7 +112,9 @@ public struct AppGrantEvaluation: Equatable, Sendable {
         case .tasks:
             return isGranted(AppGrantCodes.designTasks)
         case .assets:
-            return isGranted(AppGrantCodes.materialLibrary) || isGranted(AppGrantCodes.customDelivery)
+            return isGranted(AppGrantCodes.materialLibrary)
+        case .delivery:
+            return isGranted(AppGrantCodes.customDelivery)
         case .settle:
             return isGranted(AppGrantCodes.pieceworkSettlement)
         case .approve:
@@ -120,6 +122,21 @@ public struct AppGrantEvaluation: Equatable, Sendable {
         case .people:
             return isGranted(AppGrantCodes.orgManagement)
         }
+    }
+
+    /// 是否应在侧边栏顶部渲染店铺范围选择器（无电商/供应链/组织店铺范围的账号不展示）。
+    public var showShopScopeSelector: Bool {
+        let mode = visibility.shopScopeMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mode == "none" {
+            return false
+        }
+        return isGranted(AppGrantCodes.commerceOrders)
+            || isGranted(AppGrantCodes.scmInventory)
+            || isGranted(AppGrantCodes.orgManagement)
+    }
+
+    public var canViewCostData: Bool {
+        visibility.canViewCost
     }
 }
 
