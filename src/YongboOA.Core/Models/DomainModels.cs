@@ -295,17 +295,126 @@ public sealed class DownloadTransferItem
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
 }
 
+public enum NotificationPriority
+{
+    Normal = 0,
+    High = 1,
+    Urgent = 2
+}
+
 public sealed class NotificationItem
 {
     public string Id { get; set; } = "";
     public long BackendId { get; set; }
     public string SourceKind { get; set; } = "demo";
+    public string NotificationType { get; set; } = "";
+    public NotificationPriority Priority { get; set; } = NotificationPriority.Normal;
+    public string Category { get; set; } = "系统通知";
+    public string ReferenceCode { get; set; } = "";
     public string Title { get; set; } = "";
     public string Subtitle { get; set; } = "";
+    public string DetailSummary { get; set; } = "";
     public string State { get; set; } = "";
+    public DateTimeOffset? CreatedAt { get; set; }
     public OaModule TargetModule { get; set; } = OaModule.Tasks;
     public int TargetTaskIndex { get; set; }
     public bool IsRead { get; set; }
+}
+
+public static class NotificationHelper
+{
+    public static NotificationPriority InferPriority(string? sourceKind, string? notificationType, string? title, string? body, bool isUnread)
+    {
+        var combined = $"{notificationType} {title} {body}".ToLowerInvariant();
+        if (combined.Contains("fail") || combined.Contains("失败") || combined.Contains("error") || combined.Contains("异常")
+            || combined.Contains("reject") || combined.Contains("驳回") || combined.Contains("overdue") || combined.Contains("超期")
+            || combined.Contains("逾期") || combined.Contains("contract_expiring") || combined.Contains("到期")
+            || combined.Contains("reverse") || combined.Contains("撤销") || combined.Contains("void"))
+        {
+            return NotificationPriority.Urgent;
+        }
+
+        if (string.Equals(sourceKind, "finance", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("approv") || combined.Contains("审批") || combined.Contains("待审")
+            || combined.Contains("settlement") || combined.Contains("结算") || combined.Contains("supplement") || combined.Contains("补录")
+            || combined.Contains("assign") || combined.Contains("指派") || combined.Contains("review") || combined.Contains("审核")
+            || combined.Contains("probation") || combined.Contains("转正"))
+        {
+            return NotificationPriority.High;
+        }
+
+        return isUnread && combined.Contains("提醒") ? NotificationPriority.High : NotificationPriority.Normal;
+    }
+
+    public static string PriorityLabel(NotificationPriority priority) => priority switch
+    {
+        NotificationPriority.Urgent => "紧急",
+        NotificationPriority.High => "重要",
+        _ => "普通"
+    };
+
+    public static string FormatRelativeTime(DateTimeOffset? createdAt, DateTimeOffset? nowOverride = null)
+    {
+        if (!createdAt.HasValue) return "时间未知";
+        var now = (nowOverride ?? DateTimeOffset.Now).ToLocalTime();
+        var local = createdAt.Value.ToLocalTime();
+        var diff = now - local;
+
+        if (diff.TotalSeconds >= -60 && diff.TotalMinutes < 1) return "刚刚";
+        if (diff.TotalMinutes >= 1 && diff.TotalMinutes < 60) return $"{(int)diff.TotalMinutes} 分钟前";
+        if (local.Date == now.Date) return $"今天 {local:HH:mm}";
+        if (local.Date == now.Date.AddDays(-1)) return $"昨天 {local:HH:mm}";
+        if (local.Year == now.Year) return local.ToString("MM-dd HH:mm");
+        return local.ToString("yyyy-MM-dd HH:mm");
+    }
+
+    public static string FormatExactTime(DateTimeOffset? createdAt)
+        => createdAt.HasValue ? createdAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "—";
+
+    public static string ResolveTimeGroup(DateTimeOffset? createdAt, DateTimeOffset? nowOverride = null)
+    {
+        if (!createdAt.HasValue) return "更早";
+        var now = (nowOverride ?? DateTimeOffset.Now).ToLocalTime();
+        var local = createdAt.Value.ToLocalTime();
+        if (local.Date == now.Date) return "今天";
+        if (local.Date == now.Date.AddDays(-1)) return "昨天";
+        if (local.Date >= now.Date.AddDays(-7)) return "近 7 天";
+        return local.Year == now.Year ? $"{local.Month} 月" : $"{local.Year} 年";
+    }
+
+    public static List<NotificationItem> SortNotifications(IEnumerable<NotificationItem> items, string sortMode = "time")
+    {
+        return sortMode switch
+        {
+            "unread" => items
+                .OrderBy(n => n.IsRead ? 1 : 0)
+                .ThenByDescending(n => n.CreatedAt ?? DateTimeOffset.MinValue)
+                .ThenByDescending(n => (int)n.Priority)
+                .ThenByDescending(n => n.BackendId)
+                .ToList(),
+            "priority" => items
+                .OrderByDescending(n => (int)n.Priority)
+                .ThenBy(n => n.IsRead ? 1 : 0)
+                .ThenByDescending(n => n.CreatedAt ?? DateTimeOffset.MinValue)
+                .ThenByDescending(n => n.BackendId)
+                .ToList(),
+            _ => items
+                .OrderByDescending(n => n.CreatedAt ?? DateTimeOffset.MinValue)
+                .ThenByDescending(n => (int)n.Priority)
+                .ThenByDescending(n => n.BackendId)
+                .ToList()
+        };
+    }
+
+    public static DateTimeOffset? ParseTimestamp(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim();
+        if (DateTimeOffset.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeLocal, out var dto))
+            return dto;
+        return null;
+    }
 }
 
 public sealed record TaskSortOption(string Key, string Label);

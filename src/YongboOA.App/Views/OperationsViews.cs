@@ -442,82 +442,379 @@ public static class OperationsViews
         var heroGrid = new Grid { ColumnSpacing = 12 };
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        heroGrid.Children.Add(HeroHeader("通知", "点击任意消息直接进入对应单据或任务，无需来回翻找。", p, S));
 
-        if (store.UnreadNotificationCount > 0)
-        {
-            var markBtn = UiHelpers.QuietButton("全部标为已读", p, S(12), false, () => store.MarkAllNotificationsRead());
-            markBtn.VerticalAlignment = VerticalAlignment.Bottom;
-            Grid.SetColumn(markBtn, 1);
-            heroGrid.Children.Add(markBtn);
-        }
+        var unreadCount = store.UnreadNotificationCount;
+        var urgentCount = store.Notifications.Count(n => n.Priority == NotificationPriority.Urgent);
+        var subtitleText = unreadCount > 0
+            ? $"共 {store.Notifications.Count} 条通知 · {unreadCount} 条未读{(urgentCount > 0 ? $" · {urgentCount} 条紧急" : "")}。点击消息先查看简要摘要，再按需进入详情。"
+            : $"共 {store.Notifications.Count} 条通知（已全部阅读）。点击任意消息查看摘要或跳转至对应模块。";
+        heroGrid.Children.Add(HeroHeader("通知中心", subtitleText, p, S));
+
+        var heroActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Bottom };
+        heroActions.Children.Add(UiHelpers.QuietButton("刷新", p, S(12), false, () => _ = store.RefreshLiveNotificationsAsync()));
+        if (unreadCount > 0)
+            heroActions.Children.Add(UiHelpers.QuietButton("全部标为已读", p, S(12), false, () => store.MarkAllNotificationsRead()));
+        Grid.SetColumn(heroActions, 1);
+        heroGrid.Children.Add(heroActions);
         root.Children.Add(heroGrid);
+
+        // 筛选 + 排序工具栏
+        var barGrid = new Grid { ColumnSpacing = 12 };
+        barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var filterRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        (string Key, string Label)[] filters =
+        [
+            ("all", $"全部 ({store.Notifications.Count})"),
+            ("unread", unreadCount > 0 ? $"未读 ({unreadCount})" : "未读"),
+            ("urgent_high", "紧急与重要"),
+            ("approve", "审批"),
+            ("tasks", "任务"),
+            ("asset", "结算与资产")
+        ];
+        foreach (var (fk, fl) in filters)
+        {
+            var cap = fk;
+            filterRow.Children.Add(UiHelpers.QuietButton(fl, p, S(11.5), store.InboxFilter == fk, () => store.SetInboxFilter(cap)));
+        }
+        barGrid.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = filterRow });
+
+        var sortRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        sortRow.Children.Add(new TextBlock { Text = "排序：", FontSize = S(11.5), Foreground = UiHelpers.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center });
+        foreach (var (sk, sl) in new[] { ("time", "时间最新"), ("unread", "未读优先"), ("priority", "优先级") })
+        {
+            var cap = sk;
+            sortRow.Children.Add(UiHelpers.QuietButton(sl, p, S(11.5), store.InboxSortMode == sk, () => store.SetInboxSortMode(cap)));
+        }
+        Grid.SetColumn(sortRow, 1);
+        barGrid.Children.Add(sortRow);
+        root.Children.Add(barGrid);
+
         AddBannerIfPresent(root, store, OaModule.Inbox, p, S, () => _ = store.RefreshLiveNotificationsAsync());
 
-        var list = new StackPanel { Spacing = 0 };
-        if (store.Notifications.Count == 0)
+        var filtered = store.GetFilteredNotifications();
+        if (filtered.Count == 0)
         {
-            list.Children.Add(EmptyTableHint("目前没有未读或历史通知。", p, S));
+            var empty = new StackPanel();
+            empty.Children.Add(EmptyTableHint(store.Notifications.Count == 0 ? "目前没有未读或历史通知。" : "当前筛选条件下暂无通知。", p, S));
+            root.Children.Add(UiHelpers.Card(empty, p, new Thickness(14, 10, 14, 10)));
+            return WrapScroll(root);
+        }
+
+        // 按时间最新视图自动按日期时间轴分组（今天 / 昨天 / 近 7 天 / 月份），其余排序保持扁平有序列表
+        var useTimeGroups = store.InboxSortMode == "time";
+        var now = DateTimeOffset.Now;
+
+        if (useTimeGroups)
+        {
+            var groups = filtered
+                .GroupBy(n => NotificationHelper.ResolveTimeGroup(n.CreatedAt, now))
+                .ToList();
+
+            foreach (var grp in groups)
+            {
+                var grpHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(4, 4, 0, 2) };
+                grpHeader.Children.Add(new TextBlock
+                {
+                    Text = grp.Key,
+                    FontSize = S(12),
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = UiHelpers.Brush(p.Sub)
+                });
+                grpHeader.Children.Add(new TextBlock
+                {
+                    Text = $"{grp.Count()} 条",
+                    FontSize = S(11),
+                    Foreground = UiHelpers.Brush(p.Muted),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                root.Children.Add(grpHeader);
+                root.Children.Add(BuildNotificationGroupCard(store, grp.ToList(), p, S, now));
+            }
         }
         else
         {
-            for (var i = 0; i < store.Notifications.Count; i++)
-            {
-                var item = store.Notifications[i];
-                var row = new Grid { ColumnSpacing = 12 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            root.Children.Add(BuildNotificationGroupCard(store, filtered, p, S, now));
+        }
 
-                row.Children.Add(new Border
+        return WrapScroll(root);
+    }
+
+    private static Border BuildNotificationGroupCard(
+        WorkspaceStore store,
+        List<NotificationItem> items,
+        ThemePalette p,
+        Func<double, double> S,
+        DateTimeOffset now)
+    {
+        var list = new StackPanel { Spacing = 0 };
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var capItem = item;
+
+            var (barBrush, prioBgBrush, prioFgBrush) = item.Priority switch
+            {
+                NotificationPriority.Urgent => (UiHelpers.Brush(p.Bad), UiHelpers.Brush(p.BadBg), UiHelpers.Brush(p.Bad)),
+                NotificationPriority.High => (UiHelpers.Brush(p.Gold), UiHelpers.Brush(p.GoldBg), UiHelpers.Brush(p.Gold)),
+                _ => (UiHelpers.Brush(p.LineStrong), UiHelpers.Brush(p.Feed), UiHelpers.Brush(p.Muted))
+            };
+
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 优先级细竖条
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 主内容
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 右侧时间 + 状态
+
+            row.Children.Add(new Border
+            {
+                Width = 3,
+                Height = 32,
+                CornerRadius = new CornerRadius(2),
+                Background = barBrush,
+                Opacity = item.IsRead ? 0.35 : 1.0,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var textCol = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+
+            if (!item.IsRead)
+            {
+                titleRow.Children.Add(new Border
                 {
                     Width = 7,
                     Height = 7,
                     CornerRadius = new CornerRadius(4),
-                    Background = item.IsRead ? new SolidColorBrush(Colors.Transparent) : UiHelpers.Brush(p.Accent),
+                    Background = UiHelpers.Brush(item.Priority == NotificationPriority.Urgent ? p.Bad : p.Accent),
                     VerticalAlignment = VerticalAlignment.Center
                 });
+            }
 
-                var textCol = new StackPanel { Spacing = 2 };
-                textCol.Children.Add(new TextBlock
+            if (item.Priority is NotificationPriority.Urgent or NotificationPriority.High)
+            {
+                titleRow.Children.Add(new Border
                 {
-                    Text = item.Title,
-                    FontSize = S(13.5),
-                    FontWeight = item.IsRead ? FontWeights.Medium : FontWeights.Bold,
-                    Foreground = UiHelpers.Brush(p.Fg),
-                    Opacity = item.IsRead ? 0.78 : 1.0
+                    Background = prioBgBrush,
+                    BorderBrush = barBrush,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = NotificationHelper.PriorityLabel(item.Priority),
+                        FontSize = S(10),
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = prioFgBrush
+                    }
                 });
-                textCol.Children.Add(new TextBlock
+            }
+
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontSize = S(13.5),
+                FontWeight = item.IsRead ? FontWeights.Medium : FontWeights.Bold,
+                Foreground = UiHelpers.Brush(p.Fg),
+                Opacity = item.IsRead ? 0.78 : 1.0,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            textCol.Children.Add(titleRow);
+
+            var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            metaRow.Children.Add(new TextBlock
+            {
+                Text = item.Category,
+                FontSize = S(11),
+                Foreground = UiHelpers.Brush(p.Sub),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            if (!string.IsNullOrWhiteSpace(item.Subtitle) && !string.Equals(item.Subtitle, item.Category, StringComparison.Ordinal))
+            {
+                metaRow.Children.Add(new TextBlock { Text = "·", FontSize = S(11), Foreground = UiHelpers.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center });
+                metaRow.Children.Add(new TextBlock
                 {
                     Text = item.Subtitle,
                     FontSize = S(11.5),
-                    Foreground = UiHelpers.Brush(p.Muted)
+                    Foreground = UiHelpers.Brush(p.Muted),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center
                 });
-                Grid.SetColumn(textCol, 1);
-                row.Children.Add(textCol);
-
-                var pill = UiHelpers.StatusPill(item.State, p, S(10.5));
-                Grid.SetColumn(pill, 2);
-                row.Children.Add(pill);
-
-                var btn = new Button
-                {
-                    Content = row,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Padding = new Thickness(6, 12, 6, 12),
-                    CornerRadius = new CornerRadius(6),
-                    Background = new SolidColorBrush(Colors.Transparent),
-                    BorderBrush = i < store.Notifications.Count - 1 ? UiHelpers.Brush(p.Line) : new SolidColorBrush(Colors.Transparent),
-                    BorderThickness = i < store.Notifications.Count - 1 ? new Thickness(0, 0, 0, 1) : new Thickness(0)
-                };
-                btn.Click += (_, _) => store.OpenNotification(item);
-                list.Children.Add(btn);
             }
+            textCol.Children.Add(metaRow);
+            Grid.SetColumn(textCol, 1);
+            row.Children.Add(textCol);
+
+            var rightCol = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            rightCol.Children.Add(new TextBlock
+            {
+                Text = NotificationHelper.FormatRelativeTime(item.CreatedAt, now),
+                FontFamily = FontCatalog.MonospaceFont,
+                FontSize = S(11.5),
+                Foreground = UiHelpers.Brush(item.IsRead ? p.Muted : p.Sub),
+                HorizontalAlignment = HorizontalAlignment.Right
+            });
+            var statusPill = UiHelpers.StatusPill(item.IsRead ? "已读" : (string.IsNullOrWhiteSpace(item.State) ? "未读" : item.State), p, S(10));
+            statusPill.HorizontalAlignment = HorizontalAlignment.Right;
+            rightCol.Children.Add(statusPill);
+            Grid.SetColumn(rightCol, 2);
+            row.Children.Add(rightCol);
+
+            var btn = new Button
+            {
+                Content = row,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(8, 11, 10, 11),
+                CornerRadius = new CornerRadius(6),
+                Background = item.IsRead ? new SolidColorBrush(Colors.Transparent) : UiHelpers.Brush(p.Feed),
+                BorderBrush = i < items.Count - 1 ? UiHelpers.Brush(p.Line) : new SolidColorBrush(Colors.Transparent),
+                BorderThickness = i < items.Count - 1 ? new Thickness(0, 0, 0, 1) : new Thickness(0)
+            };
+            btn.Click += (sender, args) =>
+            {
+                var xr = (sender as FrameworkElement)?.XamlRoot;
+                if (xr != null)
+                    _ = ShowNotificationPreviewDialogAsync(store, xr, capItem);
+                else
+                    store.NavigateToNotificationTarget(capItem);
+            };
+            list.Children.Add(btn);
         }
 
-        root.Children.Add(UiHelpers.Card(list, p, new Thickness(14, 6, 14, 6)));
-        return WrapScroll(root);
+        return UiHelpers.Card(list, p, new Thickness(10, 6, 10, 6));
+    }
+
+    private static async Task ShowNotificationPreviewDialogAsync(WorkspaceStore store, XamlRoot xamlRoot, NotificationItem item)
+    {
+        store.MarkNotificationRead(item);
+        var p = store.Settings.CurrentPalette;
+
+        var (prioColorBrush, prioBgBrush) = item.Priority switch
+        {
+            NotificationPriority.Urgent => (UiHelpers.Brush(p.Bad), UiHelpers.Brush(p.BadBg)),
+            NotificationPriority.High => (UiHelpers.Brush(p.Gold), UiHelpers.Brush(p.GoldBg)),
+            _ => (UiHelpers.Brush(p.Sub), UiHelpers.Brush(p.Feed))
+        };
+
+        var body = new StackPanel { Spacing = 12 };
+
+        // 顶部元信息标签行（优先级 + 分类 + 精确时间）
+        var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        metaRow.Children.Add(new Border
+        {
+            Background = prioBgBrush,
+            BorderBrush = prioColorBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(7, 2, 7, 2),
+            Child = new TextBlock
+            {
+                Text = $"{NotificationHelper.PriorityLabel(item.Priority)}优先级",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = prioColorBrush
+            }
+        });
+        metaRow.Children.Add(UiHelpers.StatusPill(item.Category, p, 10.5));
+        metaRow.Children.Add(new TextBlock
+        {
+            Text = NotificationHelper.FormatExactTime(item.CreatedAt),
+            FontFamily = FontCatalog.MonospaceFont,
+            FontSize = 11.5,
+            Foreground = UiHelpers.Brush(p.Muted),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        body.Children.Add(metaRow);
+
+        // 标题与正文摘要卡片
+        var contentStack = new StackPanel { Spacing = 8, Padding = new Thickness(12, 10, 12, 10) };
+        contentStack.Children.Add(new TextBlock
+        {
+            Text = item.Title,
+            FontSize = 14.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiHelpers.Brush(p.Fg),
+            TextWrapping = TextWrapping.Wrap
+        });
+        var summary = string.IsNullOrWhiteSpace(item.DetailSummary) ? item.Subtitle : item.DetailSummary;
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            contentStack.Children.Add(new TextBlock
+            {
+                Text = summary,
+                FontSize = 12.5,
+                Foreground = UiHelpers.Brush(p.Sub),
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 20
+            });
+        }
+        body.Children.Add(new Border
+        {
+            Background = UiHelpers.Brush(p.Feed),
+            BorderBrush = UiHelpers.Brush(p.Line),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Child = contentStack
+        });
+
+        // 关联单号行（支持一键复制）
+        if (!string.IsNullOrWhiteSpace(item.ReferenceCode))
+        {
+            var refRow = new Grid { ColumnSpacing = 8 };
+            refRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            refRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            refRow.Children.Add(new TextBlock
+            {
+                Text = $"关联单号：{item.ReferenceCode}",
+                FontFamily = FontCatalog.MonospaceFont,
+                FontSize = 12,
+                Foreground = UiHelpers.Brush(p.Fg),
+                VerticalAlignment = VerticalAlignment.Center,
+                IsTextSelectionEnabled = true
+            });
+            var copyBtn = UiHelpers.QuietButton("复制单号", p, 11.5, false, () =>
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(item.ReferenceCode);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                store.ShowToast($"已复制单号：{item.ReferenceCode}", "checkmark");
+            });
+            Grid.SetColumn(copyBtn, 1);
+            refRow.Children.Add(copyBtn);
+            body.Children.Add(refRow);
+        }
+
+        var canJump = item.TargetModule != OaModule.Inbox;
+        var targetLabel = item.TargetModule switch
+        {
+            OaModule.Tasks => "进入任务详情 →",
+            OaModule.Approve => "进入审批中心 →",
+            OaModule.Settle => "进入计件结算 →",
+            OaModule.Assets => "进入成品素材库 →",
+            OaModule.Delivery => "进入定制交稿台 →",
+            OaModule.People => "进入组织与人员 →",
+            _ => "进入查看详情 →"
+        };
+
+        var dlg = YongboDialog.Create(
+            p,
+            xamlRoot,
+            "通知摘要",
+            body,
+            DialogSize.Standard,
+            primaryText: canJump ? targetLabel : null,
+            secondaryText: "标为未读",
+            closeText: "关闭",
+            icon: "bell");
+
+        var result = await YongboDialog.ShowAsync(dlg);
+        if (result == ContentDialogResult.Primary && canJump)
+            store.NavigateToNotificationTarget(item);
+        else if (result == ContentDialogResult.Secondary)
+            store.MarkNotificationUnreadLocal(item);
     }
 
     public static Grid BuildMetricsRow((string Label, string Value, string Sub, bool GoldTop)[] metrics, ThemePalette p, Func<double, double> S)

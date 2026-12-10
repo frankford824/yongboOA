@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
@@ -155,6 +156,11 @@ public sealed partial class MainWindow : Window
                 _ = NativeMediaPreviewDialog.ShowAsync(_store, Content.XamlRoot, req);
         });
         _store.SystemNotificationRequested += (title, body) => _notifier.ShowNotice(title, body, "inbox");
+        _store.NewNotificationArrived += _ => UiDispatch.Run(_dq, "MainWindow.BellRing", () =>
+        {
+            UpdateBellState();
+            PlayBellRingAnimation();
+        });
         _store.BadgeCountChanged += count => UiDispatch.Run(_dq, "MainWindow.BadgeCount", () =>
         {
             _badge.SetBadgeCount(Win32WindowHelper.GetHwnd(this), count);
@@ -482,8 +488,8 @@ public sealed partial class MainWindow : Window
         SearchTriggerBtn.Content = searchRow;
 
         AppearanceBtnText.Foreground = UiHelpers.Brush(p.Sub);
-        BellIconHost.Content = UiHelpers.Icon("bell", 14, UiHelpers.Brush(p.Sub));
-        BellUnreadDot.Background = UiHelpers.Brush(p.Accent);
+        BellIconHost.Content = UiHelpers.Icon("bell", 15, UiHelpers.Brush(_store.UnreadNotificationCount > 0 ? p.Fg : p.Sub));
+        BellUnreadBadge.Background = UiHelpers.Brush(p.Bad);
     }
 
     private void TitleBarHost_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -543,11 +549,63 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private Storyboard? _bellRingStoryboard;
+    private int _lastBellBadgeCount;
+
     private void UpdateBellState()
     {
-        BellUnreadDot.Visibility = _store.IsLiveConnected && _store.UnreadNotificationCount > 0
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        var count = _store.IsLiveConnected ? _store.UnreadNotificationCount : 0;
+        var increased = count > _lastBellBadgeCount && count > 0;
+        _lastBellBadgeCount = count;
+
+        var hasUnread = count > 0;
+        BellUnreadBadge.Visibility = hasUnread ? Visibility.Visible : Visibility.Collapsed;
+        if (hasUnread)
+            BellUnreadText.Text = count > 99 ? "99+" : count.ToString();
+        var p = _store.Settings.CurrentPalette;
+        BellIconHost.Content = UiHelpers.Icon("bell", 15, UiHelpers.Brush(hasUnread ? p.Fg : p.Sub));
+        ToolTipService.SetToolTip(BellBtn, hasUnread ? $"通知中心（{count} 条未读）" : "通知中心");
+
+        if (increased)
+            PlayBellRingAnimation();
+    }
+
+    private void PlayBellRingAnimation()
+    {
+        try
+        {
+            _bellRingStoryboard?.Stop();
+            var sb = new Storyboard();
+
+            // 铃铛围绕顶部挂钩左右摇摆（0° → +18° → -16° → +12° → -8° → +4° → 0°）
+            var rot = new DoubleAnimationUsingKeyFrames();
+            Storyboard.SetTarget(rot, BellTransform);
+            Storyboard.SetTargetProperty(rot, "Rotation");
+            (int Ms, double Deg)[] keyframes =
+            [
+                (0, 0), (85, 18), (180, -16), (280, 12), (380, -8), (480, 4), (600, 0)
+            ];
+            foreach (var (ms, deg) in keyframes)
+                rot.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)), Value = deg });
+            sb.Children.Add(rot);
+
+            // 角标伴随轻微弹性缩放脉冲（1.0 → 1.28 → 0.96 → 1.0）
+            foreach (var prop in new[] { "ScaleX", "ScaleY" })
+            {
+                var scale = new DoubleAnimationUsingKeyFrames();
+                Storyboard.SetTarget(scale, BellBadgeTransform);
+                Storyboard.SetTargetProperty(scale, prop);
+                scale.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(0)), Value = 1.0 });
+                scale.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(150)), Value = 1.28 });
+                scale.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(320)), Value = 0.96 });
+                scale.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(460)), Value = 1.0 });
+                sb.Children.Add(scale);
+            }
+
+            _bellRingStoryboard = sb;
+            sb.Begin();
+        }
+        catch { }
     }
 
     private void RebuildFooter()

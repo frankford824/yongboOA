@@ -51,10 +51,36 @@
                 <Button x:Name="AppearanceBtn" IsTabStop="False" Height="30" MinWidth="36" Padding="8,0,8,0" CornerRadius="8" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="外观与排版（点睛色 / 皮肤 / 字体 / 缩放）">
                     <TextBlock x:Name="AppearanceBtnText" Text="Aa" FontWeight="Bold" FontSize="13" />
                 </Button>
-                <Button x:Name="BellBtn" IsTabStop="False" Click="OnOpenInbox" Width="30" Height="30" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="通知">
-                    <Grid Width="30" Height="30">
-                        <ContentControl x:Name="BellIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        <Border x:Name="BellUnreadDot" Width="6" Height="6" CornerRadius="3" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,6,0" Visibility="Collapsed" />
+                <Button x:Name="BellBtn" IsTabStop="False" Click="OnOpenInbox" Width="36" Height="30" Padding="0" CornerRadius="8" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="通知中心">
+                    <Grid Width="36" Height="30">
+                        <ContentControl x:Name="BellIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.18">
+                            <ContentControl.RenderTransform>
+                                <CompositeTransform x:Name="BellTransform" />
+                            </ContentControl.RenderTransform>
+                        </ContentControl>
+                        <Border
+                            x:Name="BellUnreadBadge"
+                            MinWidth="15"
+                            Height="15"
+                            Padding="4,0,4,0"
+                            CornerRadius="8"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            Margin="0,1,1,0"
+                            Visibility="Collapsed"
+                            RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <CompositeTransform x:Name="BellBadgeTransform" />
+                            </Border.RenderTransform>
+                            <TextBlock
+                                x:Name="BellUnreadText"
+                                Text="0"
+                                FontSize="9.5"
+                                FontWeight="Bold"
+                                Foreground="White"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Border>
                     </Grid>
                 </Button>
             </StackPanel>

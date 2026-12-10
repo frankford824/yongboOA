@@ -68,6 +68,11 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
     public List<ApprovalBill> Bills { get; private set; } = [];
     public List<UploadItem> Uploads { get; private set; } = [];
     public List<NotificationItem> Notifications { get; private set; } = [];
+    public string InboxFilter { get; private set; } = "all"; // all | unread | urgent_high | approve | tasks | asset
+    public string InboxSortMode { get; private set; } = "time"; // time | unread | priority
+    private HashSet<string> _knownUnreadNotificationIds = new(StringComparer.Ordinal);
+    private bool _hasInitialNotificationSnapshot;
+    public event Action<NotificationItem?>? NewNotificationArrived;
 
     private List<OaShopRecord> _shops = [];
     private List<OaOrderRecord> _orders = [];
@@ -712,6 +717,8 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         Bills = [];
         Uploads = [];
         Notifications = [];
+        _knownUnreadNotificationIds.Clear();
+        _hasInitialNotificationSnapshot = false;
         _shops = [];
         _orders = [];
         _ledgerShops = [];
@@ -2404,6 +2411,35 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         });
     }
 
+    public void SetInboxFilter(string filter)
+    {
+        if (InboxFilter == filter) return;
+        InboxFilter = filter;
+        ModuleDataChanged?.Invoke(OaModule.Inbox);
+    }
+
+    public void SetInboxSortMode(string sortMode)
+    {
+        if (InboxSortMode == sortMode) return;
+        InboxSortMode = sortMode;
+        Notifications = NotificationHelper.SortNotifications(Notifications, InboxSortMode);
+        ModuleDataChanged?.Invoke(OaModule.Inbox);
+    }
+
+    public List<NotificationItem> GetFilteredNotifications()
+    {
+        var sorted = NotificationHelper.SortNotifications(Notifications, InboxSortMode);
+        return InboxFilter switch
+        {
+            "unread" => sorted.Where(n => !n.IsRead).ToList(),
+            "urgent_high" => sorted.Where(n => n.Priority is NotificationPriority.Urgent or NotificationPriority.High).ToList(),
+            "approve" => sorted.Where(n => n.SourceKind == "finance" || n.TargetModule == OaModule.Approve).ToList(),
+            "tasks" => sorted.Where(n => n.TargetModule == OaModule.Tasks).ToList(),
+            "asset" => sorted.Where(n => n.SourceKind == "workbench" || n.TargetModule is OaModule.Settle or OaModule.Assets or OaModule.Delivery).ToList(),
+            _ => sorted
+        };
+    }
+
     public async Task RefreshLiveNotificationsAsync()
     {
         if (!IsLiveConnected) return;
@@ -2411,12 +2447,12 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
 
         try
         {
-            var mainTask = SafeCallAsync(() => Api.Notifications.ListMainNotificationsAsync(limit: 25));
+            var mainTask = SafeCallAsync(() => Api.Notifications.ListMainNotificationsAsync(limit: 40));
             var oaTask = Api.Transport.AuthMode == ApiAuthMode.UnifiedOaCookie
-                ? SafeCallAsync(() => Api.Finance.GetNotificationsAsync(limit: 20))
+                ? SafeCallAsync(() => Api.Finance.GetNotificationsAsync(limit: 30))
                 : Task.FromResult<OaFinanceNotificationsDto?>(null);
             var wbTask = HasWorkbenchAccess
-                ? SafeCallAsync(() => Api.WorkbenchAdmin.ListNotificationsAsync(limit: 20))
+                ? SafeCallAsync(() => Api.WorkbenchAdmin.ListNotificationsAsync(limit: 30))
                 : Task.FromResult<ApiCursorEnvelope<WorkbenchNotificationDto>?>(null);
 
             await Task.WhenAll(mainTask, oaTask, wbTask).ConfigureAwait(false);
@@ -2430,21 +2466,49 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                     var title = string.IsNullOrWhiteSpace(rawTitle) || rawTitle!.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')
                         ? MapEventTypeLabel(string.IsNullOrWhiteSpace(rawTitle) ? n.NotificationType : rawTitle!)
                         : rawTitle!;
-                    var body = ExtractPayloadString(n.Payload, "message") ?? ExtractPayloadString(n.Payload, "task_no") ?? ExtractPayloadString(n.Payload, "due_date") ?? ExtractPayloadString(n.Payload, "planned_join_date") ?? "";
+                    var taskNo = ExtractPayloadString(n.Payload, "task_no")
+                        ?? ExtractPayloadString(n.Payload, "sku_code")
+                        ?? ExtractPayloadString(n.Payload, "document_id")
+                        ?? "";
+                    var msgBody = ExtractPayloadString(n.Payload, "message")
+                        ?? ExtractPayloadString(n.Payload, "reason")
+                        ?? ExtractPayloadString(n.Payload, "error_message")
+                        ?? ExtractPayloadString(n.Payload, "due_date")
+                        ?? ExtractPayloadString(n.Payload, "planned_join_date")
+                        ?? "";
                     var hasTask = n.Payload != null && n.Payload.ContainsKey("task_id");
                     var nType = (n.NotificationType ?? "").Trim().ToLowerInvariant();
                     var targetMod = hasTask ? OaModule.Tasks
                         : nType == "oa_onboarding_approval" ? OaModule.Approve
                         : nType is "oa_onboarding_arrival" or "oa_contract_expiring" or "oa_probation_review" or "oa_onboarding_welcome" ? OaModule.People
                         : OaModule.Inbox;
+
+                    var category = nType.Contains("sync") || title.Contains("同步") ? "同步异常"
+                        : targetMod == OaModule.Approve ? "审批待办"
+                        : targetMod == OaModule.People ? "人事提醒"
+                        : targetMod == OaModule.Tasks ? "任务协作"
+                        : "系统通知";
+
+                    var summaryParts = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(taskNo)) summaryParts.Add(taskNo);
+                    if (!string.IsNullOrWhiteSpace(msgBody) && !string.Equals(msgBody, taskNo, StringComparison.OrdinalIgnoreCase))
+                        summaryParts.Add(msgBody);
+
+                    var priority = NotificationHelper.InferPriority("main", n.NotificationType, title, msgBody, !n.IsRead);
                     list.Add(new NotificationItem
                     {
                         Id = $"main-{n.Id}",
                         BackendId = n.Id,
                         SourceKind = "main",
+                        NotificationType = n.NotificationType ?? "",
+                        Priority = priority,
+                        Category = category,
+                        ReferenceCode = taskNo,
                         Title = string.IsNullOrWhiteSpace(title) ? "工作台通知" : title,
-                        Subtitle = string.IsNullOrWhiteSpace(body) ? FormatShortTime(n.CreatedAt) : $"{body} · {FormatShortTime(n.CreatedAt)}",
+                        Subtitle = summaryParts.Count > 0 ? string.Join(" · ", summaryParts) : category,
+                        DetailSummary = !string.IsNullOrWhiteSpace(msgBody) ? msgBody : (string.IsNullOrWhiteSpace(taskNo) ? title : $"关联单号：{taskNo}"),
                         State = n.IsRead ? "已读" : "未读",
+                        CreatedAt = n.CreatedAt,
                         TargetModule = targetMod,
                         TargetTaskIndex = 0,
                         IsRead = n.IsRead
@@ -2456,14 +2520,24 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             {
                 foreach (var fn in oaTask.Result.Items)
                 {
+                    var docId = fn.Payload?.DocumentId ?? "";
+                    var finTitle = string.IsNullOrWhiteSpace(fn.Payload?.Title) ? "审批动态" : fn.Payload!.Title;
+                    var finCreated = NotificationHelper.ParseTimestamp(fn.CreatedAt);
+                    var priority = NotificationHelper.InferPriority("finance", "approval", finTitle, docId, fn.Unread);
                     list.Add(new NotificationItem
                     {
                         Id = $"fin-{fn.Id}",
                         BackendId = fn.Id,
                         SourceKind = "finance",
-                        Title = string.IsNullOrWhiteSpace(fn.Payload?.Title) ? "审批动态" : fn.Payload!.Title,
-                        Subtitle = $"{fn.Payload?.DocumentId ?? ""} · {FormatShortTime(fn.CreatedAt)}".Trim(' ', '·'),
+                        NotificationType = "finance_approval",
+                        Priority = priority,
+                        Category = "审批待办",
+                        ReferenceCode = docId,
+                        Title = finTitle,
+                        Subtitle = string.IsNullOrWhiteSpace(docId) ? "财务/流程审批动态" : $"单号 {docId}",
+                        DetailSummary = string.IsNullOrWhiteSpace(docId) ? finTitle : $"审批单据 {docId}：{finTitle}",
                         State = fn.Unread ? "待审批" : "已读",
+                        CreatedAt = finCreated,
                         TargetModule = OaModule.Approve,
                         TargetTaskIndex = 0,
                         IsRead = !fn.Unread
@@ -2478,34 +2552,74 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                     var isSettle = wn.NotificationType.Contains("settlement", StringComparison.OrdinalIgnoreCase)
                         || wn.NotificationType.Contains("supplement", StringComparison.OrdinalIgnoreCase)
                         || wn.NotificationType.Contains("price", StringComparison.OrdinalIgnoreCase);
-                    var sub = wn.CreatedAt;
-                    if (wn.Payload is { ValueKind: JsonValueKind.Object } pl && pl.TryGetProperty("message", out var mProp))
-                        sub = $"{mProp.GetString()} · {wn.CreatedAt}";
+                    var msg = "";
+                    var refCode = "";
+                    if (wn.Payload is { ValueKind: JsonValueKind.Object } pl)
+                    {
+                        if (pl.TryGetProperty("message", out var mProp) && mProp.ValueKind == JsonValueKind.String)
+                            msg = mProp.GetString() ?? "";
+                        if (pl.TryGetProperty("batch_no", out var bProp) && bProp.ValueKind == JsonValueKind.String)
+                            refCode = bProp.GetString() ?? "";
+                        else if (pl.TryGetProperty("business_month", out var bmProp) && bmProp.ValueKind == JsonValueKind.String)
+                            refCode = bmProp.GetString() ?? "";
+                        else if (pl.TryGetProperty("submission_no", out var sProp) && sProp.ValueKind == JsonValueKind.String)
+                            refCode = sProp.GetString() ?? "";
+                    }
+                    var wbTitle = MapEventTypeLabel(wn.NotificationType);
+                    var created = NotificationHelper.ParseTimestamp(wn.CreatedAt);
+                    var priority = NotificationHelper.InferPriority("workbench", wn.NotificationType, wbTitle, msg, !wn.IsRead);
+                    var subParts = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(refCode)) subParts.Add(refCode);
+                    if (!string.IsNullOrWhiteSpace(msg)) subParts.Add(msg);
+
                     list.Add(new NotificationItem
                     {
                         Id = $"wb-{wn.Id}",
                         BackendId = wn.Id,
                         SourceKind = "workbench",
-                        Title = $"[资产工作台] {MapEventTypeLabel(wn.NotificationType)}",
-                        Subtitle = sub,
+                        NotificationType = wn.NotificationType,
+                        Priority = priority,
+                        Category = isSettle ? "计件结算" : "资产工作台",
+                        ReferenceCode = refCode,
+                        Title = wbTitle,
+                        Subtitle = subParts.Count > 0 ? string.Join(" · ", subParts) : (isSettle ? "计件结算动态" : "资产工作台动态"),
+                        DetailSummary = !string.IsNullOrWhiteSpace(msg) ? msg : (string.IsNullOrWhiteSpace(refCode) ? wbTitle : $"{wbTitle}（{refCode}）"),
                         State = wn.IsRead ? "已读" : "未读",
+                        CreatedAt = created,
                         TargetModule = isSettle ? OaModule.Settle : OaModule.Assets,
                         TargetTaskIndex = 0,
                         IsRead = wn.IsRead
                     });
                 }
             }
+
+            var sorted = NotificationHelper.SortNotifications(list, InboxSortMode);
             _moduleLastLoaded[OaModule.Inbox] = DateTimeOffset.UtcNow;
 
             RunOnUi(() =>
             {
-                Notifications = list;
-                _moduleBanners[OaModule.Inbox] = list.Count == 0
+                var currentUnreadIds = sorted.Where(n => !n.IsRead).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+                var newlyArrived = _hasInitialNotificationSnapshot
+                    ? sorted.FirstOrDefault(n => !n.IsRead && !_knownUnreadNotificationIds.Contains(n.Id))
+                    : null;
+                var hadMoreUnread = _hasInitialNotificationSnapshot && currentUnreadIds.Count > _knownUnreadNotificationIds.Count;
+                _knownUnreadNotificationIds = currentUnreadIds;
+                _hasInitialNotificationSnapshot = true;
+
+                Notifications = sorted;
+                _moduleBanners[OaModule.Inbox] = sorted.Count == 0
                     ? new ModuleStatusBanner(ModuleAccessState.Empty, "暂无新通知", "有新单据或任务动态后会第一时间同步。")
                     : new ModuleStatusBanner(ModuleAccessState.Ready, "");
                 BadgeCountChanged?.Invoke(UnreadNotificationCount);
                 ModuleDataChanged?.Invoke(OaModule.Inbox);
                 ChromeChanged?.Invoke();
+
+                if (newlyArrived != null || hadMoreUnread)
+                {
+                    NewNotificationArrived?.Invoke(newlyArrived);
+                    if (newlyArrived != null && Settings.SystemNotificationsEnabled)
+                        SystemNotificationRequested?.Invoke($"[{NotificationHelper.PriorityLabel(newlyArrived.Priority)}] {newlyArrived.Title}", newlyArrived.Subtitle);
+                }
             });
         }
         catch (YongboApiException ex)
@@ -2888,30 +3002,50 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         }
     }
 
+    public void MarkNotificationRead(NotificationItem item)
+    {
+        if (item.IsRead) return;
+        item.IsRead = true;
+        item.State = "已读";
+        _knownUnreadNotificationIds.Remove(item.Id);
+        BadgeCountChanged?.Invoke(UnreadNotificationCount);
+        ModuleDataChanged?.Invoke(OaModule.Inbox);
+        ChromeChanged?.Invoke();
+        if (IsLiveConnected && item.BackendId > 0)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (item.SourceKind == "finance") await Api.Finance.MarkNotificationReadAsync(item.BackendId).ConfigureAwait(false);
+                    else if (item.SourceKind == "workbench") await Api.WorkbenchAdmin.MarkNotificationReadAsync(item.BackendId).ConfigureAwait(false);
+                    else await Api.Notifications.MarkMainNotificationReadAsync(item.BackendId).ConfigureAwait(false);
+                }
+                catch { }
+            });
+        }
+    }
+
+    public void MarkNotificationUnreadLocal(NotificationItem item)
+    {
+        item.IsRead = false;
+        item.State = item.SourceKind == "finance" ? "待审批" : "未读";
+        _knownUnreadNotificationIds.Add(item.Id);
+        BadgeCountChanged?.Invoke(UnreadNotificationCount);
+        ModuleDataChanged?.Invoke(OaModule.Inbox);
+        ChromeChanged?.Invoke();
+    }
+
+    public void NavigateToNotificationTarget(NotificationItem item)
+    {
+        MarkNotificationRead(item);
+        if (item.TargetModule == OaModule.Tasks) OpenTaskTab(item.TargetTaskIndex);
+        else if (item.TargetModule != OaModule.Inbox) OpenModule(item.TargetModule);
+    }
+
     public void OpenNotification(NotificationItem item)
     {
-        if (!item.IsRead)
-        {
-            item.IsRead = true;
-            item.State = "已读";
-            BadgeCountChanged?.Invoke(UnreadNotificationCount);
-            if (IsLiveConnected && item.BackendId > 0)
-            {
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        if (item.SourceKind == "finance") await Api.Finance.MarkNotificationReadAsync(item.BackendId).ConfigureAwait(false);
-                        else if (item.SourceKind == "workbench") await Api.WorkbenchAdmin.MarkNotificationReadAsync(item.BackendId).ConfigureAwait(false);
-                        else await Api.Notifications.MarkMainNotificationReadAsync(item.BackendId).ConfigureAwait(false);
-                    }
-                    catch { }
-                });
-            }
-        }
-
-        if (item.TargetModule == OaModule.Tasks) OpenTaskTab(item.TargetTaskIndex);
-        else OpenModule(item.TargetModule);
+        NavigateToNotificationTarget(item);
     }
 
     public void MarkAllNotificationsRead()

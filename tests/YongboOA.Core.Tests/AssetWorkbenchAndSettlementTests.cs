@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Xunit;
 using YongboOA.Core.Api;
+using YongboOA.Core.Models;
 
 namespace YongboOA.Core.Tests;
 
@@ -434,5 +435,33 @@ public sealed class AssetWorkbenchAndSettlementTests
         var info = YongboApiException.ParseError(HttpStatusCode.Conflict, "POST", "/v1/asset-workbench/settlement/batches/{id}/confirm", raw, "tr-1");
         Assert.Equal(456L, info.TryGetDetailInt64("payee_user_id"));
         Assert.Equal(12L, info.TryGetDetailInt64("batch_id"));
+    }
+
+    [Fact]
+    public void NotificationHelper_SortsByTimePriorityAndFormatsRelativeTime()
+    {
+        var now = new DateTimeOffset(2026, 12, 10, 16, 50, 0, TimeSpan.FromHours(8));
+        Assert.Equal("刚刚", NotificationHelper.FormatRelativeTime(now.AddSeconds(-20), now));
+        Assert.Equal("15 分钟前", NotificationHelper.FormatRelativeTime(now.AddMinutes(-15), now));
+        Assert.Equal("今天 09:30", NotificationHelper.FormatRelativeTime(new DateTimeOffset(2026, 12, 10, 9, 30, 0, TimeSpan.FromHours(8)), now));
+        Assert.Equal("昨天 18:10", NotificationHelper.FormatRelativeTime(new DateTimeOffset(2026, 12, 9, 18, 10, 0, TimeSpan.FromHours(8)), now));
+        Assert.Equal("08-06 17:28", NotificationHelper.FormatRelativeTime(new DateTimeOffset(2026, 8, 6, 17, 28, 0, TimeSpan.FromHours(8)), now));
+        Assert.Equal("2025-12-31 23:00", NotificationHelper.FormatRelativeTime(new DateTimeOffset(2025, 12, 31, 23, 0, 0, TimeSpan.FromHours(8)), now));
+
+        Assert.Equal(NotificationPriority.Urgent, NotificationHelper.InferPriority("main", "sku_sync_failed", "SKU 同步失败提醒", "", false));
+        Assert.Equal(NotificationPriority.High, NotificationHelper.InferPriority("finance", "approval", "报销审批", "", true));
+        Assert.Equal(NotificationPriority.Normal, NotificationHelper.InferPriority("main", "welcome", "系统消息", "", false));
+
+        var items = new List<NotificationItem>
+        {
+            new() { Id = "old", CreatedAt = now.AddMonths(-4), Priority = NotificationPriority.Urgent, IsRead = true },
+            new() { Id = "new", CreatedAt = now.AddMinutes(-5), Priority = NotificationPriority.High, IsRead = false },
+            new() { Id = "mid", CreatedAt = now.AddDays(-1), Priority = NotificationPriority.Normal, IsRead = false }
+        };
+        var byTime = NotificationHelper.SortNotifications(items, "time");
+        Assert.Equal(["new", "mid", "old"], byTime.Select(x => x.Id).ToArray());
+
+        var byPrio = NotificationHelper.SortNotifications(items, "priority");
+        Assert.Equal(["old", "new", "mid"], byPrio.Select(x => x.Id).ToArray());
     }
 }
