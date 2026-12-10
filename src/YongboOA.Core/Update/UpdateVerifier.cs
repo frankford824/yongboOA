@@ -8,8 +8,8 @@ using Org.BouncyCastle.Crypto.Signers;
 namespace YongboOA.Core.Update;
 
 /// <summary>
-/// Ed25519 签名热更新清单（对齐 CHH Verge releases.win.json，并扩展强制热更新策略字段）。
-/// 全部字段均受 Ed25519 数字签名保护，防止中间人篡改或伪造强制更新。
+/// Ed25519 签名热更新清单（受数字签名全字段保护，防止中间人篡改或伪造强制更新）。
+/// 同时兼容 Inno Setup 原地静默升级与 Velopack 增量热更新双轨。
 /// </summary>
 public sealed record UpdateManifest
 {
@@ -22,11 +22,20 @@ public sealed record UpdateManifest
     [JsonPropertyName("notes")] public List<string> Notes { get; init; } = [];
     [JsonPropertyName("publishedAt")] public string? PublishedAt { get; init; }
 
+    /// <summary>安装器类型："inno"（Inno Setup 精装向导，支持自定义目录原地静默升级）或 "velopack"（Velopack 增量/安装器）。</summary>
+    [JsonPropertyName("installerType")] public string? InstallerType { get; init; }
+
+    /// <summary>可选服务端下发的静默安装参数模板（支持 {DIR} 占位符替换为当前安装目录），为未来大改版保留终极兼容扩展口。</summary>
+    [JsonPropertyName("silentArgs")] public string? SilentArgs { get; init; }
+
     /// <summary>为 true 时对所有旧版本客户端弹出不可关闭的强制热更新遮罩。</summary>
     [JsonPropertyName("forceUpdate")] public bool ForceUpdate { get; init; }
 
     /// <summary>最低允许继续运行的 build 号；当前客户端 build 小于该值时自动触发强制热更新。</summary>
     [JsonPropertyName("minSupportedBuild")] public int? MinSupportedBuild { get; init; }
+
+    /// <summary>可选最低允许继续运行的语义版本号（如 "1.0.5"）；当前版本低于该值时自动触发强制热更新。</summary>
+    [JsonPropertyName("minSupportedVersion")] public string? MinSupportedVersion { get; init; }
 
     /// <summary>强制热更新原因说明，展示在不可关闭的更新弹窗顶部。</summary>
     [JsonPropertyName("forceReason")] public string? ForceReason { get; init; }
@@ -99,7 +108,7 @@ public static class OtaConfig
     }
 }
 
-/// <summary>使用 BouncyCastle.Cryptography 验证 Ed25519 更新清单签名、完整性与强制更新策略。</summary>
+/// <summary>使用 BouncyCastle.Cryptography 验证 Ed25519 更新清单签名、完整性、版本对比与安装参数构造。</summary>
 public static class UpdateVerifier
 {
     public static (byte[] PrivateKey, byte[] PublicKey) GenerateKeyPair()
@@ -180,13 +189,116 @@ public static class UpdateVerifier
         return normalized >= req;
     }
 
+    public static int CompareSemVer(string? left, string? right)
+    {
+        static int[] Parse(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return [0, 0, 0];
+            var core = raw.Trim().TrimStart('v', 'V').Split('-', '+')[0];
+            var segs = core.Split('.', StringSplitOptions.RemoveEmptyEntries);
+            return
+            [
+                segs.Length > 0 && int.TryParse(segs[0], out var a) ? a : 0,
+                segs.Length > 1 && int.TryParse(segs[1], out var b) ? b : 0,
+                segs.Length > 2 && int.TryParse(segs[2], out var c) ? c : 0
+            ];
+        }
+
+        var l = Parse(left);
+        var r = Parse(right);
+        for (int i = 0; i < 3; i++)
+        {
+            if (l[i] != r[i]) return l[i].CompareTo(r[i]);
+        }
+        return 0;
+    }
+
     public static bool IsUpdateAvailable(UpdateManifest manifest, int currentBuild, Version? currentOs = null)
-        => manifest.Build > currentBuild && SystemSatisfies(manifest.MinimumSystem, currentOs);
+        => IsUpdateAvailable(manifest, currentBuild, currentVersion: null, currentOs);
+
+    public static bool IsUpdateAvailable(UpdateManifest manifest, int currentBuild, string? currentVersion, Version? currentOs = null)
+    {
+        if (!SystemSatisfies(manifest.MinimumSystem, currentOs))
+            return false;
+        if (manifest.Build > currentBuild)
+            return true;
+        if (manifest.Build == currentBuild && !string.IsNullOrWhiteSpace(currentVersion))
+            return CompareSemVer(manifest.Version, currentVersion) > 0;
+        return false;
+    }
 
     /// <summary>判定当前客户端是否必须强制执行本次热更新。</summary>
-    public static bool IsForceRequired(UpdateManifest manifest, int currentBuild)
-        => manifest.Build > currentBuild
-           && (manifest.ForceUpdate || (manifest.MinSupportedBuild is > 0 && currentBuild < manifest.MinSupportedBuild.Value));
+    public static bool IsForceRequired(UpdateManifest manifest, int currentBuild, string? currentVersion = null)
+    {
+        if (!IsUpdateAvailable(manifest, currentBuild, currentVersion, new Version(99, 0, 0)))
+            return false;
+        if (manifest.ForceUpdate)
+            return true;
+        if (manifest.MinSupportedBuild is > 0 && currentBuild < manifest.MinSupportedBuild.Value)
+            return true;
+        if (!string.IsNullOrWhiteSpace(manifest.MinSupportedVersion)
+            && !string.IsNullOrWhiteSpace(currentVersion)
+            && CompareSemVer(currentVersion, manifest.MinSupportedVersion) < 0)
+            return true;
+        return false;
+    }
+
+    public static bool IsInnoManifest(UpdateManifest manifest)
+        => string.Equals(manifest.InstallerType?.Trim(), "inno", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 根据签名清单与本机安装形态，安全构造 Setup.exe 原地静默升级参数。
+    /// 优先级：1) 清单签名下发的 silentArgs（支持 {DIR} 替换，为未来大改版留扩展口）；
+    ///        2) Inno Setup 精装安装器静默原地覆盖（自动关闭旧进程 + 保留自定义安装目录 + 升级后自动启动）；
+    ///        3) Velopack 安装器 --installto 原地升级。
+    /// </summary>
+    public static string BuildInstallerArguments(
+        UpdateManifest manifest,
+        string? detectedInstallDir,
+        bool isInnoInstalled,
+        bool isVelopackInstalled)
+    {
+        var cleanDir = string.IsNullOrWhiteSpace(detectedInstallDir)
+            ? null
+            : detectedInstallDir.Trim().TrimEnd('\\', '/');
+
+        if (!string.IsNullOrWhiteSpace(manifest.SilentArgs))
+        {
+            var template = manifest.SilentArgs!.Trim();
+            if (template.Contains("{DIR}", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrEmpty(cleanDir))
+                    return template.Replace("{DIR}", cleanDir, StringComparison.OrdinalIgnoreCase);
+                // 未检测到旧目录时移除 /DIR="{DIR}" 等带占位符分段，让安装器回退默认目录
+                return string.Join(' ', template.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Where(tok => !tok.Contains("{DIR}", StringComparison.OrdinalIgnoreCase)));
+            }
+            return template;
+        }
+
+        if (IsInnoManifest(manifest) || isInnoInstalled)
+        {
+            var args = new List<string>
+            {
+                "/CURRENTUSER",
+                "/SP-",
+                "/SILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/CLOSEAPPLICATIONS",
+                "/FORCECLOSEAPPLICATIONS",
+                "/AUTOUPGRADE=1"
+            };
+            if (!string.IsNullOrEmpty(cleanDir))
+                args.Add($"/DIR=\"{cleanDir}\"");
+            return string.Join(' ', args);
+        }
+
+        if (isVelopackInstalled && !string.IsNullOrEmpty(cleanDir))
+            return $"--installto \"{cleanDir}\"";
+
+        return "";
+    }
 
     public static string ComputeSha256Hex(byte[] data) =>
         Convert.ToHexStringLower(SHA256.HashData(data));

@@ -49,6 +49,9 @@ public partial class App : Application
         }
         catch { }
 
-        MainWindow.Activate();
+        if (Program.LaunchOptions.AutoStart)
+            MainWindow.HideToTrayOnAutoStart();
+        else
+            MainWindow.Activate();
     }
 }

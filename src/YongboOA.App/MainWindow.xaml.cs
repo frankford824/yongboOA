@@ -105,6 +105,12 @@ public sealed partial class MainWindow : Window
             RestoreFromTray();
             SyncUpdateOverlay();
         };
+        _updater.PreparingForRestart += () =>
+        {
+            _forceExit = true;
+            try { _tray?.Dispose(); } catch { }
+            try { _badge?.Dispose(); } catch { }
+        };
 
         _tray = new SystemTrayHelper(
             Win32WindowHelper.GetHwnd(this),
@@ -213,6 +219,11 @@ public sealed partial class MainWindow : Window
     {
         _tray.RestoreFromTray();
         Win32WindowHelper.BringToFront(Win32WindowHelper.GetHwnd(this));
+    }
+
+    public void HideToTrayOnAutoStart()
+    {
+        _tray.HideToTray();
     }
 
     private void OnUpdaterPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

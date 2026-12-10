@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Xunit;
 using YongboOA.Core.Models;
 using YongboOA.Core.Update;
@@ -22,7 +21,7 @@ public sealed class UpdateVerifierTests
     }
 
     [Fact]
-    public void Ed25519_SignVerifyAndForceFields_RoundTripSucceeds()
+    public void Ed25519_SignVerifyAndForceAndInstallerFields_RoundTripSucceeds()
     {
         var (priv, pub) = UpdateVerifier.GenerateKeyPair();
         var json = """
@@ -30,13 +29,16 @@ public sealed class UpdateVerifierTests
           "version": "1.0.2",
           "build": 12,
           "minimumSystem": "10.0.19041",
-          "file": "YongboOA-win-x64-Setup.exe",
-          "size": 10485760,
+          "file": "YongboOA-1.0.2-win-x64-Setup.exe",
+          "size": 52428800,
           "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "notes": ["高清任务栏角标", "支持强制热更新"],
-          "publishedAt": "2026-12-09T09:00:00Z",
+          "installerType": "inno",
+          "silentArgs": "/SP- /SILENT /DIR=\"{DIR}\" /AUTOUPGRADE=1",
+          "notes": ["精装安装向导", "支持自定义目录原地热更新"],
+          "publishedAt": "2026-12-10T09:00:00Z",
           "forceUpdate": true,
           "minSupportedBuild": 10,
+          "minSupportedVersion": "1.0.1",
           "forceReason": "结算协议升级，须立即升级"
         }
         """;
@@ -47,22 +49,29 @@ public sealed class UpdateVerifierTests
 
         Assert.Equal("1.0.2", parsed.Version);
         Assert.Equal(12, parsed.Build);
+        Assert.Equal("inno", parsed.InstallerType);
+        Assert.Equal("/SP- /SILENT /DIR=\"{DIR}\" /AUTOUPGRADE=1", parsed.SilentArgs);
         Assert.True(parsed.ForceUpdate);
         Assert.Equal(10, parsed.MinSupportedBuild);
+        Assert.Equal("1.0.1", parsed.MinSupportedVersion);
         Assert.Equal("结算协议升级，须立即升级", parsed.ForceReason);
         Assert.Equal(2, parsed.Notes.Count);
     }
 
     [Fact]
-    public void Ed25519_TamperedManifestForceFlag_ThrowsBadSignature()
+    public void Ed25519_TamperedManifestForceOrSilentArgs_ThrowsBadSignature()
     {
         var (priv, pub) = UpdateVerifier.GenerateKeyPair();
-        var original = Encoding.UTF8.GetBytes("""{"version":"1.0.2","build":5,"file":"YongboOA-win-x64-Setup.exe","size":10,"sha256":"abc","forceUpdate":false}""");
+        var original = Encoding.UTF8.GetBytes("""{"version":"1.0.2","build":5,"file":"YongboOA-win-x64-Setup.exe","size":10,"sha256":"abc","installerType":"inno","forceUpdate":false}""");
         var sigB64 = Convert.ToBase64String(UpdateVerifier.Sign(priv, original));
 
-        var tampered = Encoding.UTF8.GetBytes("""{"version":"1.0.2","build":5,"file":"YongboOA-win-x64-Setup.exe","size":10,"sha256":"abc","forceUpdate":true}""");
-        var ex = Assert.Throws<UpdateException>(() => UpdateVerifier.VerifyAndParseManifest(tampered, sigB64, pub));
-        Assert.Equal(UpdateErrorKind.BadSignature, ex.Kind);
+        var tamperedForce = Encoding.UTF8.GetBytes("""{"version":"1.0.2","build":5,"file":"YongboOA-win-x64-Setup.exe","size":10,"sha256":"abc","installerType":"inno","forceUpdate":true}""");
+        var ex1 = Assert.Throws<UpdateException>(() => UpdateVerifier.VerifyAndParseManifest(tamperedForce, sigB64, pub));
+        Assert.Equal(UpdateErrorKind.BadSignature, ex1.Kind);
+
+        var tamperedArgs = Encoding.UTF8.GetBytes("""{"version":"1.0.2","build":5,"file":"YongboOA-win-x64-Setup.exe","size":10,"sha256":"abc","installerType":"inno","silentArgs":"/EVIL","forceUpdate":false}""");
+        var ex2 = Assert.Throws<UpdateException>(() => UpdateVerifier.VerifyAndParseManifest(tamperedArgs, sigB64, pub));
+        Assert.Equal(UpdateErrorKind.BadSignature, ex2.Kind);
     }
 
     [Theory]
@@ -88,6 +97,50 @@ public sealed class UpdateVerifierTests
         };
 
         Assert.Equal(expectedForce, UpdateVerifier.IsForceRequired(manifest, currentBuild));
+    }
+
+    [Fact]
+    public void SemVerFallback_DetectsNewerVersionWhenBuildUnchangedAndMinSupportedVersion()
+    {
+        var manifest = new UpdateManifest
+        {
+            Version = "1.1.0",
+            Build = 1,
+            MinSupportedVersion = "1.0.5"
+        };
+
+        Assert.True(UpdateVerifier.IsUpdateAvailable(manifest, currentBuild: 1, currentVersion: "1.0.0", new Version(10, 0, 26200)));
+        Assert.False(UpdateVerifier.IsUpdateAvailable(manifest, currentBuild: 1, currentVersion: "1.1.0", new Version(10, 0, 26200)));
+        Assert.True(UpdateVerifier.IsForceRequired(manifest, currentBuild: 1, currentVersion: "1.0.0"));
+        Assert.False(UpdateVerifier.IsForceRequired(manifest, currentBuild: 1, currentVersion: "1.0.5"));
+    }
+
+    [Fact]
+    public void BuildInstallerArguments_HandlesInnoCustomDirSilentOverrideAndVelopack()
+    {
+        var innoManifest = new UpdateManifest { Version = "1.0.1", Build = 2, InstallerType = "inno" };
+        var args1 = UpdateVerifier.BuildInstallerArguments(innoManifest, @"D:\Apps\YongboOA\", isInnoInstalled: true, isVelopackInstalled: false);
+        Assert.Contains("/SILENT", args1);
+        Assert.Contains("/CLOSEAPPLICATIONS", args1);
+        Assert.Contains("/AUTOUPGRADE=1", args1);
+        Assert.Contains("/DIR=\"D:\\Apps\\YongboOA\"", args1);
+
+        var overrideManifest = new UpdateManifest
+        {
+            Version = "2.0.0",
+            Build = 20,
+            InstallerType = "inno",
+            SilentArgs = "/VERYSILENT /DIR=\"{DIR}\" /MIGRATE=2"
+        };
+        var args2 = UpdateVerifier.BuildInstallerArguments(overrideManifest, @"C:\Tools\YongboOA", isInnoInstalled: true, isVelopackInstalled: false);
+        Assert.Equal("/VERYSILENT /DIR=\"C:\\Tools\\YongboOA\" /MIGRATE=2", args2);
+
+        var argsNoDir = UpdateVerifier.BuildInstallerArguments(overrideManifest, null, isInnoInstalled: true, isVelopackInstalled: false);
+        Assert.Equal("/VERYSILENT /MIGRATE=2", argsNoDir);
+
+        var vpkManifest = new UpdateManifest { Version = "1.0.1", Build = 2, InstallerType = "velopack" };
+        var argsVpk = UpdateVerifier.BuildInstallerArguments(vpkManifest, @"C:\Users\me\AppData\Local\YongboOA", isInnoInstalled: false, isVelopackInstalled: true);
+        Assert.Equal("--installto \"C:\\Users\\me\\AppData\\Local\\YongboOA\"", argsVpk);
     }
 
     [Fact]
