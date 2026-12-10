@@ -384,6 +384,12 @@ public struct MainWorkspaceView: View {
             ApproveSplitView(coordinator: coordinator)
         case .people:
             PersonnelView(coordinator: coordinator)
+        case .tasks:
+            TaskCenterView(coordinator: coordinator)
+        case .assets:
+            AssetWorkbenchView(mode: .materialLibrary, coordinator: coordinator)
+        case .delivery:
+            AssetWorkbenchView(mode: .customDelivery, coordinator: coordinator)
         default:
             StageModuleWorkspaceShell(module: coordinator.activeModule, coordinator: coordinator)
         }
