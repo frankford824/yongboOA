@@ -7,6 +7,8 @@ public final class YongboAPIFacade: Sendable {
     public let appGrants: AppGrantsClient
     public let notifications: NotificationAndSearchClient
     public let realtime: RealtimeClient
+    public let dashboard: DashboardClient
+    public let scm: ScmClient
 
     public init(
         baseURL: String = "https://oa.yongbo.cloud",
@@ -28,6 +30,8 @@ public final class YongboAPIFacade: Sendable {
         self.appGrants = AppGrantsClient(transport: transport)
         self.notifications = NotificationAndSearchClient(transport: transport)
         self.realtime = RealtimeClient(transport: transport, connector: realtimeConnector)
+        self.dashboard = DashboardClient(transport: transport)
+        self.scm = ScmClient(transport: transport)
     }
 
     public func reconfigure(baseURL: String, authMode: ApiAuthMode) async {

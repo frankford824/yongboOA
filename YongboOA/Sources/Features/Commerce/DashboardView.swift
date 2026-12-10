@@ -1,0 +1,250 @@
+import Charts
+import SwiftUI
+import YongboCore
+
+private struct DailyTrendPoint: Identifiable, Equatable {
+    let day: String
+    let sales: Double
+    let gross: Double
+    let orders: Int
+    var id: String { day }
+}
+
+/// 经营看板（OaModule.dash）：原生 Swift Charts 营收/毛利趋势 + 店铺排行对比 + 成本权限脱敏。
+public struct DashboardView: View {
+    @Bindable var coordinator: AppCoordinator
+
+    @State private var rangeDays: Int = 14
+    @State private var isLoading = false
+    @State private var trendPoints: [DailyTrendPoint] = []
+    @State private var rankings: [OaOrderRankingRowDTO] = []
+
+    private var settings: AppSettings { coordinator.settings }
+    private var p: ThemePalette { settings.currentPalette }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text("经营看板")
+                                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(20), weight: .bold))
+                                .foregroundStyle(p.fgColor)
+                            YongboStatusPill(coordinator.scopeDisplayName, tone: .accent, settings: settings, icon: "storefront")
+                        }
+                        Text("聚合多平台日度销售额、订单量与店铺排行走势")
+                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
+                            .foregroundStyle(p.mutedColor)
+                    }
+                    Spacer()
+                    Picker("周期", selection: $rangeDays) {
+                        Text("近 7 天").tag(7)
+                        Text("近 14 天").tag(14)
+                        Text("近 30 天").tag(30)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
+
+                kpiRow
+                salesTrendChartCard
+                shopRankingCard
+            }
+            .padding(24)
+        }
+        .background(p.bgColor)
+        .task(id: "\(rangeDays)-\(coordinator.selectedShopId ?? "all")-\(coordinator.isDemoMode)") {
+            await loadDashboard()
+        }
+    }
+
+    private var kpiRow: some View {
+        let totalSales = trendPoints.reduce(0.0) { $0 + $1.sales }
+        let totalGross = trendPoints.reduce(0.0) { $0 + $1.gross }
+        let totalOrders = trendPoints.reduce(0) { $0 + $1.orders }
+        let avgOrder = totalOrders > 0 ? totalSales / Double(totalOrders) : 0
+
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 14)], spacing: 14) {
+            YongboKpiCard(
+                title: "周期总销售额",
+                value: ApiValueHelpers.formatYuan(Decimal(totalSales)),
+                subtitle: "近 \(rangeDays) 天累计实付",
+                sfSymbol: "yensign.circle.fill",
+                tone: .accent,
+                settings: settings
+            )
+            YongboKpiCard(
+                title: "累计订单量",
+                value: "\(totalOrders) 单",
+                subtitle: "客单价 \(ApiValueHelpers.formatYuan(Decimal(avgOrder)))",
+                sfSymbol: "bag.fill",
+                tone: .good,
+                settings: settings
+            )
+            YongboKpiCard(
+                title: "核验毛利总额",
+                value: coordinator.canViewCostData ? ApiValueHelpers.formatYuan(Decimal(totalGross)) : "已脱敏",
+                subtitle: coordinator.canViewCostData ? String(format: "毛利率 %.1f%%", totalSales > 0 ? (totalGross / totalSales * 100) : 0) : "需开启成本可见权限",
+                sfSymbol: "chart.line.uptrend.xyaxis",
+                tone: coordinator.canViewCostData ? .good : .gold,
+                settings: settings
+            )
+            YongboKpiCard(
+                title: "活跃店铺数",
+                value: "\(rankings.count)",
+                subtitle: "按销售额降序排名",
+                sfSymbol: "storefront.fill",
+                tone: .neutral,
+                settings: settings
+            )
+        }
+    }
+
+    private var salesTrendChartCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("每日营收与毛利走势")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14.5), weight: .semibold))
+                    .foregroundStyle(p.fgColor)
+                Spacer()
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if trendPoints.isEmpty {
+                YongboEmptyStateCard(
+                    symbol: "chart.xyaxis.line",
+                    title: "暂无趋势数据",
+                    detail: "选定周期内未查询到订单统计记录。",
+                    settings: settings
+                )
+            } else {
+                Chart {
+                    ForEach(trendPoints) { pt in
+                        AreaMark(
+                            x: .value("日期", pt.day),
+                            y: .value("销售额", pt.sales)
+                        )
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [p.accentColor.opacity(0.28), p.accentColor.opacity(0.02)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .interpolationMethod(.catmullRom)
+
+                        LineMark(
+                            x: .value("日期", pt.day),
+                            y: .value("销售额", pt.sales)
+                        )
+                        .foregroundStyle(p.accentColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2.4))
+                        .interpolationMethod(.catmullRom)
+
+                        if coordinator.canViewCostData {
+                            LineMark(
+                                x: .value("日期", pt.day),
+                                y: .value("核验毛利", pt.gross)
+                            )
+                            .foregroundStyle(p.goodColor)
+                            .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                            .interpolationMethod(.catmullRom)
+                        }
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks(position: .leading)
+                }
+                .frame(height: 240)
+            }
+        }
+        .padding(18)
+        .yongboSurface(settings: settings, cornerRadius: 16)
+    }
+
+    private var shopRankingCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("店铺销售排行")
+                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14.5), weight: .semibold))
+                .foregroundStyle(p.fgColor)
+
+            if rankings.isEmpty {
+                Text("暂无店铺排行记录。")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
+                    .foregroundStyle(p.mutedColor)
+            } else {
+                Chart(rankings) { row in
+                    BarMark(
+                        x: .value("销售额", NSDecimalNumber(decimal: row.payableAmount.value).doubleValue),
+                        y: .value("店铺", row.name)
+                    )
+                    .foregroundStyle(p.accentColor.gradient)
+                    .cornerRadius(6)
+                    .annotation(position: .trailing) {
+                        Text(ApiValueHelpers.formatYuan(row.payableAmount.value))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(p.subColor)
+                    }
+                }
+                .frame(height: CGFloat(max(140, rankings.count * 44)))
+            }
+        }
+        .padding(18)
+        .yongboSurface(settings: settings, cornerRadius: 16)
+    }
+
+    private func loadDashboard() async {
+        if coordinator.isDemoMode {
+            trendPoints = [
+                DailyTrendPoint(day: "12/01", sales: 18400, gross: 9200, orders: 42),
+                DailyTrendPoint(day: "12/02", sales: 22100, gross: 11400, orders: 51),
+                DailyTrendPoint(day: "12/03", sales: 19800, gross: 10100, orders: 47),
+                DailyTrendPoint(day: "12/04", sales: 28600, gross: 14800, orders: 64),
+                DailyTrendPoint(day: "12/05", sales: 25400, gross: 12900, orders: 58),
+                DailyTrendPoint(day: "12/06", sales: 31200, gross: 16400, orders: 72),
+                DailyTrendPoint(day: "12/07", sales: 29500, gross: 15100, orders: 68),
+                DailyTrendPoint(day: "12/08", sales: 34800, gross: 18200, orders: 81),
+                DailyTrendPoint(day: "12/09", sales: 32900, gross: 17100, orders: 76),
+                DailyTrendPoint(day: "12/10", sales: 39400, gross: 20600, orders: 92)
+            ]
+            rankings = [
+                OaOrderRankingRowDTO(key: "S-101", name: "山野旗舰店", platform: "天猫", orderCount: 312, payableAmount: SafeDecimal(148620), verifiedGross: SafeDecimal(75010)),
+                OaOrderRankingRowDTO(key: "S-102", name: "花间设计店", platform: "淘宝", orderCount: 208, payableAmount: SafeDecimal(86400), verifiedGross: SafeDecimal(44120)),
+                OaOrderRankingRowDTO(key: "S-103", name: "漫游工作室", platform: "小红书", orderCount: 131, payableAmount: SafeDecimal(47080), verifiedGross: SafeDecimal(24150))
+            ]
+            return
+        }
+
+        isLoading = true
+        defer { isLoading = false }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let end = Date()
+        let start = Calendar.current.date(byAdding: .day, value: -rangeDays, to: end) ?? end
+        let from = df.string(from: start)
+        let to = df.string(from: end)
+
+        do {
+            async let sumRes = coordinator.facade.dashboard.listOrderSummary(from: from, to: to, shopId: coordinator.selectedShopId)
+            async let rankRes = coordinator.facade.dashboard.listOrderRankings(from: from, to: to, shopId: coordinator.selectedShopId)
+            let (summary, rank) = try await (sumRes, rankRes)
+
+            let byDay = Dictionary(grouping: summary.rows, by: \.day)
+            trendPoints = byDay.keys.sorted().map { day in
+                let rows = byDay[day] ?? []
+                let sales = rows.reduce(0.0) { $0 + NSDecimalNumber(decimal: $1.payableAmount.value).doubleValue }
+                let gross = rows.reduce(0.0) { $0 + NSDecimalNumber(decimal: $1.verifiedGross.value).doubleValue }
+                let cnt = rows.reduce(0) { $0 + Int(NSDecimalNumber(decimal: $1.orderCount.value).intValue) }
+                return DailyTrendPoint(day: String(day.suffix(5)), sales: sales, gross: gross, orders: cnt)
+            }
+            rankings = rank.rows
+        } catch {
+            coordinator.showToast("经营看板加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
+        }
+    }
+}

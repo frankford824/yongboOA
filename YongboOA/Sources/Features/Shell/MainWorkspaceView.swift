@@ -372,6 +372,14 @@ public struct MainWorkspaceView: View {
             HomeWorkbenchView(coordinator: coordinator)
         case .inbox:
             InboxView(coordinator: coordinator)
+        case .orders:
+            OrdersView(coordinator: coordinator)
+        case .recon:
+            ReconView(coordinator: coordinator)
+        case .dash:
+            DashboardView(coordinator: coordinator)
+        case .goods:
+            SupplyChainView(coordinator: coordinator)
         default:
             StageModuleWorkspaceShell(module: coordinator.activeModule, coordinator: coordinator)
         }
