@@ -13,6 +13,8 @@ public final class YongboAPIFacade: Sendable {
     public let people: PeopleClient
     public let mediaDelivery: MediaDeliveryClient
     public let tasksAndAssets: TaskAndAssetClient
+    public let settlement: SettlementClient
+    public let im: ImClient
 
     public init(
         baseURL: String = "https://oa.yongbo.cloud",
@@ -40,6 +42,8 @@ public final class YongboAPIFacade: Sendable {
         self.people = PeopleClient(transport: transport)
         self.mediaDelivery = MediaDeliveryClient(transport: transport)
         self.tasksAndAssets = TaskAndAssetClient(transport: transport)
+        self.settlement = SettlementClient(transport: transport)
+        self.im = ImClient(transport: transport)
     }
 
     public func reconfigure(baseURL: String, authMode: ApiAuthMode) async {

@@ -390,96 +390,10 @@ public struct MainWorkspaceView: View {
             AssetWorkbenchView(mode: .materialLibrary, coordinator: coordinator)
         case .delivery:
             AssetWorkbenchView(mode: .customDelivery, coordinator: coordinator)
-        default:
-            StageModuleWorkspaceShell(module: coordinator.activeModule, coordinator: coordinator)
+        case .settle:
+            SettlementWorkbenchView(coordinator: coordinator)
+        case .im:
+            ImView(coordinator: coordinator)
         }
-    }
-}
-
-/// 阶段 3~6 业务模块占位壳（实时展示生效应用权限等级、数据可见范围与当前店铺范围，便于阶段 2 实机全链路验证权限路由）。
-private struct StageModuleWorkspaceShell: View {
-    let module: OaModule
-    @Bindable var coordinator: AppCoordinator
-
-    private var settings: AppSettings { coordinator.settings }
-    private var p: ThemePalette { settings.currentPalette }
-
-    private var stageBadgeText: String {
-        switch module {
-        case .orders, .recon, .goods, .dash: "阶段 3 · 电商与供应链域"
-        case .approve, .people: "阶段 4 · 中台与管理域"
-        case .tasks, .assets, .delivery: "阶段 5 · 视觉素材与定制交付域"
-        case .settle, .im: "阶段 6 · 计件结算与企业消息"
-        case .work, .inbox: "阶段 2 · 已完成"
-        }
-    }
-
-    var body: some View {
-        let desc = OaModuleCatalog.descriptor(for: module)
-        let appCode = OaModuleCatalog.appCode(for: module)
-        let grantLevel = appCode.map { coordinator.grants.level(for: $0) } ?? "base"
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 14) {
-                    Image(systemName: desc.sfSymbol)
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(p.accentColor)
-                        .frame(width: 52, height: 52)
-                        .background(p.accentSoftColor, in: RoundedRectangle(cornerRadius: 14))
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text(desc.title)
-                                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(22), weight: .bold))
-                                .foregroundStyle(p.fgColor)
-                            YongboStatusPill(stageBadgeText, tone: .accent, settings: settings)
-                        }
-                        Text("权限校验已通过 · 应用码：\(appCode ?? "基础模块") · 当前等级：\(grantLevel)")
-                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
-                            .foregroundStyle(p.subColor)
-                    }
-                    Spacer()
-                }
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 14)], spacing: 14) {
-                    YongboKpiCard(
-                        title: "生效权限等级",
-                        value: grantLevel,
-                        subtitle: appCode ?? "全员基础能力",
-                        sfSymbol: "checkmark.shield.fill",
-                        tone: .good,
-                        settings: settings
-                    )
-                    YongboKpiCard(
-                        title: "当前店铺范围",
-                        value: coordinator.scopeDisplayName,
-                        subtitle: "scope_mode: \(coordinator.grants.visibility.shopScopeMode)",
-                        sfSymbol: "storefront.fill",
-                        tone: .accent,
-                        settings: settings
-                    )
-                    YongboKpiCard(
-                        title: "成本与结算可见",
-                        value: coordinator.canViewCostData ? "允许查看" : "已脱敏隐藏",
-                        subtitle: "settlement_visible: \(coordinator.grants.visibility.settlementVisible ? "true" : "false")",
-                        sfSymbol: "eye.fill",
-                        tone: coordinator.canViewCostData ? .good : .gold,
-                        settings: settings
-                    )
-                }
-
-                YongboEmptyStateCard(
-                    symbol: desc.sfSymbol,
-                    title: "「\(desc.title)」壳层路由与权限门禁已就绪",
-                    detail: "当前阶段 2 已打通该模块的 8 应用权限裁剪、多标签切换、通知直达与店铺范围上下文；业务视图与专属后端接口将在对应开发阶段逐一落地。",
-                    settings: settings,
-                    actionTitle: "返回工作台首页",
-                    action: { coordinator.openModule(.work) }
-                )
-            }
-            .padding(28)
-        }
-        .background(p.bgColor)
     }
 }
