@@ -193,10 +193,27 @@ public struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            Button("检查更新（阶段 7 接入 Ed25519 热更新）") {
-                coordinator.showToast("当前版本 v1.0.3 (build 4) 已是最新基线", symbol: "checkmark.seal.fill")
+            HStack(spacing: 10) {
+                Button("检查更新") {
+                    Task {
+                        await coordinator.updater.checkForUpdates()
+                        if coordinator.updater.phase == .upToDate {
+                            coordinator.showToast("当前版本 v\(UpdateVerifier.currentAppVersion) (build \(UpdateVerifier.currentAppBuild)) 已是最新基线", symbol: "checkmark.seal.fill")
+                        }
+                    }
+                }
+                .buttonStyle(.glassProminent)
+
+                Button("演示可选更新") {
+                    coordinator.updater.presentSimulatedUpdate(forced: false)
+                }
+                .buttonStyle(.glass)
+
+                Button("演示强制更新") {
+                    coordinator.updater.presentSimulatedUpdate(forced: true)
+                }
+                .buttonStyle(.glass)
             }
-            .buttonStyle(.glass)
             .padding(.top, 6)
 
             Spacer()

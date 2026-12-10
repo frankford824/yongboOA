@@ -22,6 +22,7 @@ public struct NotificationTimeSection: Identifiable, Equatable {
 public final class AppCoordinator {
     public let settings: AppSettings
     public let facade: YongboAPIFacade
+    public let updater: MacUpdater = MacUpdater()
 
     // MARK: - 会话与认证状态
     public var session: SessionBootstrapSnapshot?

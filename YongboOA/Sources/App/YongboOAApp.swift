@@ -139,5 +139,8 @@ private struct RootWindowView: View {
         .task {
             await coordinator.tryAutoLoginIfEnabled()
         }
+        .sheet(isPresented: Bindable(coordinator.updater).isDialogPresented) {
+            UpdateDialogView(updater: coordinator.updater, settings: coordinator.settings)
+        }
     }
 }
