@@ -1,11 +1,12 @@
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using YongboOA.Core.Models;
 
 namespace YongboOA.Core.Api;
 
-/// <summary>应用授权目录、人员授权读写与预设套用。旧服务缺少目录接口时回退到本地默认目录。</summary>
+/// <summary>应用授权目录、人员授权读写与预设套用。兼容精简目录结构（code + string[] levels）与完整目录结构，旧服务缺失时回退到本地默认目录。</summary>
 public sealed class AppGrantsClient
 {
     private readonly YongboHttpTransport _transport;
@@ -14,20 +15,96 @@ public sealed class AppGrantsClient
 
     public async Task<AppCatalogDto> GetCatalogAsync(CancellationToken ct = default)
     {
+        var fallback = AppGrantsCatalogDefaults.BuildDefault();
         try
         {
-            var resp = await _transport.SendJsonAsync<ApiDataEnvelope<AppCatalogDto>>(
+            var resp = await _transport.SendJsonAsync<ApiDataEnvelope<JsonElement>>(
                 HttpMethod.Get,
                 "/oa-api/apps/catalog",
                 "/oa-api/apps/catalog",
                 cancellationToken: ct).ConfigureAwait(false);
-            if (resp.Data?.Apps == null || resp.Data.Apps.Count == 0)
-                return AppGrantsCatalogDefaults.BuildDefault();
-            return resp.Data;
+            if (resp.Data.ValueKind != JsonValueKind.Object)
+                return fallback;
+
+            var defaultByCode = fallback.Apps.ToDictionary(a => a.AppCode, StringComparer.OrdinalIgnoreCase);
+            var apps = new List<AppCatalogItemDto>();
+            if (resp.Data.TryGetProperty("apps", out var appsEl) && appsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in appsEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var code = item.TryGetProperty("app_code", out var ac) ? ac.GetString()
+                        : (item.TryGetProperty("code", out var c) ? c.GetString() : null);
+                    if (string.IsNullOrWhiteSpace(code)) continue;
+                    defaultByCode.TryGetValue(code, out var def);
+
+                    var name = item.TryGetProperty("name", out var n) && !string.IsNullOrWhiteSpace(n.GetString())
+                        ? n.GetString()!
+                        : (def?.Name ?? code);
+                    var group = item.TryGetProperty("group", out var g) && !string.IsNullOrWhiteSpace(g.GetString())
+                        ? g.GetString()!
+                        : (def?.Group ?? "");
+                    var desc = item.TryGetProperty("description", out var d) && !string.IsNullOrWhiteSpace(d.GetString())
+                        ? d.GetString()!
+                        : (def?.Description ?? "");
+
+                    var levels = new List<AppLevelOptionDto>();
+                    if (item.TryGetProperty("levels", out var lvEl) && lvEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var lv in lvEl.EnumerateArray())
+                        {
+                            if (lv.ValueKind == JsonValueKind.String)
+                            {
+                                var val = lv.GetString() ?? "";
+                                var defLv = def?.Levels.FirstOrDefault(x => string.Equals(x.Value, val, StringComparison.OrdinalIgnoreCase));
+                                levels.Add(defLv ?? new AppLevelOptionDto { Value = val, Label = val });
+                            }
+                            else if (lv.ValueKind == JsonValueKind.Object)
+                            {
+                                var val = lv.TryGetProperty("value", out var v) ? (v.GetString() ?? "") : "";
+                                var lbl = lv.TryGetProperty("label", out var l) ? (l.GetString() ?? val) : val;
+                                var ld = lv.TryGetProperty("description", out var ldesc) ? (ldesc.GetString() ?? "") : "";
+                                levels.Add(new AppLevelOptionDto { Value = val, Label = lbl, Description = ld });
+                            }
+                        }
+                    }
+                    if (levels.Count == 0 && def != null) levels = def.Levels;
+
+                    apps.Add(new AppCatalogItemDto
+                    {
+                        AppCode = code,
+                        Name = def?.Name ?? name,
+                        Group = group,
+                        Description = desc,
+                        Levels = levels
+                    });
+                }
+            }
+
+            var presets = new List<AppGrantPresetDto>();
+            if (resp.Data.TryGetProperty("presets", out var presetsEl) && presetsEl.ValueKind == JsonValueKind.Array)
+            {
+                try
+                {
+                    var parsedPresets = JsonSerializer.Deserialize<List<AppGrantPresetDto>>(presetsEl.GetRawText());
+                    if (parsedPresets != null) presets = parsedPresets;
+                }
+                catch { }
+            }
+
+            return new AppCatalogDto
+            {
+                Apps = apps.Count > 0 ? apps : fallback.Apps,
+                Presets = presets.Count > 0 ? presets : fallback.Presets
+            };
         }
         catch (YongboApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {
-            return AppGrantsCatalogDefaults.BuildDefault();
+            return fallback;
+        }
+        catch
+        {
+            return fallback;
         }
     }
 

@@ -240,7 +240,7 @@ public sealed class AppGrantEditorControl : StackPanel
         UpdateSaveEnabled();
     }
 
-    private UIElement BuildTitleCard(bool showStatus, bool showPresets, IReadOnlyList<AppGrantPresetDto> presets, DateTimeOffset? updatedAt = null)
+    private UIElement BuildTitleCard(bool showStatus, bool showPresets, IReadOnlyList<AppGrantPresetDto> presets, string? updatedAt = null)
     {
         var p = Palette;
         var stack = new StackPanel { Spacing = 12 };
@@ -808,7 +808,7 @@ public sealed class AppGrantEditorControl : StackPanel
         _statusHost.Child = UiHelpers.StatusPill(text, Palette);
     }
 
-    private void ApplyUpdatedCaption(string? source, DateTimeOffset? updatedAt)
+    private void ApplyUpdatedCaption(string? source, string? updatedAt)
     {
         if (_updatedText == null) return;
         var caption = FormatUpdated(source, updatedAt);
@@ -1205,11 +1205,13 @@ public sealed class AppGrantEditorControl : StackPanel
         return IsNone(level.Value) ? "不可用" : "已配置";
     }
 
-    private static string FormatUpdated(string? source, DateTimeOffset? updatedAt)
+    private static string FormatUpdated(string? source, string? updatedAt)
     {
-        if (!string.Equals(source, "explicit", StringComparison.OrdinalIgnoreCase) || updatedAt == null)
+        if (!string.Equals(source, "explicit", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(updatedAt))
             return "";
-        return $"最近保存 {updatedAt.Value.ToLocalTime():yyyy-MM-dd HH:mm}";
+        if (DateTimeOffset.TryParse(updatedAt, out var dto))
+            return $"最近保存 {dto.ToLocalTime():yyyy-MM-dd HH:mm}";
+        return $"最近保存 {updatedAt.Trim()}";
     }
 
     /// <summary>界面只展示中文名称。蛇形权限码一律不出现在下拉框和标题里。</summary>

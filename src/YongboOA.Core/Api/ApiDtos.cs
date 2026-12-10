@@ -285,7 +285,7 @@ public sealed class UserAppGrantsDto
     [JsonPropertyName("source")] public string Source { get; set; } = "";
     [JsonPropertyName("apps")] public Dictionary<string, string> Apps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     [JsonPropertyName("data_visibility")] public DataVisibilityDto DataVisibility { get; set; } = new();
-    [JsonPropertyName("updated_at")] public DateTimeOffset? UpdatedAt { get; set; }
+    [JsonPropertyName("updated_at")] public string? UpdatedAt { get; set; }
 }
 
 public sealed class SaveUserAppGrantsRequestDto

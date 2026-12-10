@@ -285,7 +285,7 @@ public sealed class AppGrantsTests
         });
         Assert.Equal(15, saved!.UserId);
         Assert.Equal("designer", saved.Apps["design_tasks"]);
-        Assert.Equal(DateTimeOffset.Parse("2026-12-01T00:00:00Z"), saved.UpdatedAt);
+        Assert.Equal("2026-12-01T00:00:00Z", saved.UpdatedAt);
 
         var applied = await api.AppGrants.ApplyPresetAsync(15, "operations", "套用运营预设");
         Assert.Equal("preset", applied!.Source);

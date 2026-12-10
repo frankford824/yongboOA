@@ -553,13 +553,15 @@ public sealed class DashboardClient
         string fromDate,
         string toDate,
         string? shopId = null,
+        int offset = 0,
         CancellationToken ct = default)
     {
         var url = YongboHttpTransport.BuildQuery(
             "/oa-api/orders/ledger",
             ("from", fromDate),
             ("to", toDate),
-            ("shop_id", shopId));
+            ("shop_id", shopId),
+            ("offset", offset > 0 ? offset.ToString() : null));
 
         var resp = await _transport.SendJsonAsync<ApiDataEnvelope<OaOrderResultDto<OaOrderLedgerRowDto>>>(
             HttpMethod.Get, url, "/oa-api/orders/ledger", cancellationToken: ct).ConfigureAwait(false);

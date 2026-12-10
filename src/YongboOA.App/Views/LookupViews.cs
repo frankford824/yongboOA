@@ -1303,7 +1303,7 @@ public sealed class ReconLookupView : Grid
     {
         RefreshMonthlySummary(p);
         _tableRows.Children.Clear();
-        _tableRows.Children.Add(OrdersLookupView.BuildHeaderRow(p, [("店铺", 2.0, false), ("账期", 1.0, false), ("科目数", 0.7, true), ("主要金额", 1.1, true), ("状态", 0.9, false)]));
+        _tableRows.Children.Add(OrdersLookupView.BuildHeaderRow(p, [("店铺", 1.9, false), ("到账销售收入", 1.1, true), ("平台 / 履约 / 营销", 1.15, true), ("商品成本 / 利润", 1.05, true), ("状态", 0.75, false)]));
 
         if (_store.LedgerShops.Count == 0)
         {
@@ -1328,32 +1328,77 @@ public sealed class ReconLookupView : Grid
             var selected = r.ShopId == _store.SelectedReconShopId;
             var sid = r.ShopId;
 
-            var row = OrdersLookupView.MakeRow([2.0, 1.0, 0.7, 1.1, 0.9]);
+            var row = OrdersLookupView.MakeRow([1.9, 1.1, 1.15, 1.05, 0.75]);
             var c0 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
             c0.Children.Add(OrdersLookupView.PlatformChip(r.Platform, p));
             c0.Children.Add(new TextBlock { Text = r.ShopName, FontSize = S(13), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
             row.Children.Add(c0);
 
-            var c1 = new TextBlock { Text = r.Period, FontFamily = FontCatalog.MonospaceFont, FontSize = S(12), Foreground = UiHelpers.Brush(p.Sub), VerticalAlignment = VerticalAlignment.Center };
+            var revText = r.Revenue.HasValue ? ApiValueHelpers.FormatYuan(r.Revenue.Value) : "未出数";
+            var c1 = new TextBlock
+            {
+                Text = revText,
+                FontFamily = FontCatalog.MonospaceFont,
+                FontSize = S(12.5),
+                FontWeight = r.Revenue.HasValue ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = UiHelpers.Brush(r.Revenue.HasValue ? p.Fg : p.Muted),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
             Grid.SetColumn(c1, 1);
             row.Children.Add(c1);
 
-            var c2 = new TextBlock { Text = $"{r.Lines.Count} 项", FontFamily = FontCatalog.MonospaceFont, FontSize = S(12), Foreground = UiHelpers.Brush(p.Muted), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            decimal? opExpenses = (r.PlatformFee.HasValue || r.FulfillmentAndPromo.HasValue)
+                ? (r.PlatformFee ?? 0m) + (r.FulfillmentAndPromo ?? 0m)
+                : null;
+            var expText = opExpenses.HasValue ? ApiValueHelpers.FormatYuan(opExpenses.Value) : "未出数";
+            var c2 = new TextBlock
+            {
+                Text = expText,
+                FontFamily = FontCatalog.MonospaceFont,
+                FontSize = S(12),
+                Foreground = UiHelpers.Brush(opExpenses.HasValue ? p.Sub : p.Muted),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
             Grid.SetColumn(c2, 2);
             row.Children.Add(c2);
 
-            var c3 = new TextBlock { Text = ApiValueHelpers.FormatYuan(r.PrimaryAmount), FontFamily = FontCatalog.MonospaceFont, FontSize = S(12.5), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            string costOrProfitText;
+            RgbColor costOrProfitFg;
+            if (!_store.CanViewCostData)
+            {
+                costOrProfitText = "已隐藏";
+                costOrProfitFg = p.Muted;
+            }
+            else if (r.NetProfit.HasValue)
+            {
+                costOrProfitText = $"利 {ApiValueHelpers.FormatYuan(r.NetProfit.Value)}";
+                costOrProfitFg = r.NetProfit.Value < 0 ? p.Bad : p.Good;
+            }
+            else if (r.GoodsCost.HasValue)
+            {
+                costOrProfitText = ApiValueHelpers.FormatYuan(r.GoodsCost.Value);
+                costOrProfitFg = p.Sub;
+            }
+            else
+            {
+                costOrProfitText = "未出数";
+                costOrProfitFg = p.Muted;
+            }
+            var c3 = new TextBlock
+            {
+                Text = costOrProfitText,
+                FontFamily = FontCatalog.MonospaceFont,
+                FontSize = S(12),
+                Foreground = UiHelpers.Brush(costOrProfitFg),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
             Grid.SetColumn(c3, 3);
             row.Children.Add(c3);
 
-            var stateLabel = (r.State ?? "").Trim().ToLowerInvariant() switch
-            {
-                "open" => "核算中",
-                "closed" or "settled" => "已结账",
-                "pending" => "待出数",
-                "draft" => "草稿",
-                _ => string.IsNullOrWhiteSpace(r.State) ? "—" : r.State
-            };
+            var stateLabel = FormatLedgerState(r.State);
             var c4 = UiHelpers.StatusPill(stateLabel, p, S(10.5));
             c4.Margin = new Thickness(8, 0, 0, 0);
             c4.HorizontalAlignment = HorizontalAlignment.Left;
@@ -1390,27 +1435,40 @@ public sealed class ReconLookupView : Grid
         var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         top.Children.Add(OrdersLookupView.PlatformChip(r.Platform, p));
         top.Children.Add(new TextBlock { Text = r.Period, FontFamily = FontCatalog.MonospaceFont, FontSize = S(11.5), Foreground = UiHelpers.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center });
+        top.Children.Add(UiHelpers.StatusPill(FormatLedgerState(r.State), p, S(10)));
         _inspectorRoot.Children.Add(top);
 
         _inspectorRoot.Children.Add(new TextBlock { Text = r.ShopName, FontSize = S(17), FontWeight = FontWeights.Bold, Foreground = UiHelpers.Brush(p.Fg), TextWrapping = TextWrapping.Wrap });
-        _inspectorRoot.Children.Add(new TextBlock { Text = "账期资金拆解", FontSize = S(13), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Sub), Margin = new Thickness(0, 8, 0, 4) });
+        _inspectorRoot.Children.Add(new TextBlock { Text = "账期科目拆解（粗体为大类汇总，缩进为明细子项）", FontSize = S(11.5), Foreground = UiHelpers.Brush(p.Muted), Margin = new Thickness(0, 4, 0, 4) });
 
-        var scaleLines = r.Lines.Where(l => _store.CanViewCostData || !IsSensitiveLedgerLine(l.LineName));
-        var maxAbs = scaleLines.Select(l => Math.Abs(l.Value)).DefaultIfEmpty(1m).Max();
+        var scaleLines = r.Lines.Where(l => !l.IsRatio && l.Value.HasValue && (_store.CanViewCostData || !IsSensitiveLedgerLine(l)));
+        var maxAbs = scaleLines.Select(l => Math.Abs(l.Value!.Value)).DefaultIfEmpty(1m).Max();
         if (maxAbs <= 0) maxAbs = 1m;
 
-        foreach (var (lineName, val) in r.Lines)
+        foreach (var line in r.Lines)
         {
-            var masked = !_store.CanViewCostData && IsSensitiveLedgerLine(lineName);
-            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(0, 5, 0, 5) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+            var masked = !_store.CanViewCostData && IsSensitiveLedgerLine(line);
+            var row = new Grid
+            {
+                ColumnSpacing = 8,
+                Padding = new Thickness(line.IsGroup ? 6 : 16, line.IsGroup ? 6 : 4, 6, line.IsGroup ? 6 : 4)
+            };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            row.Children.Add(new TextBlock { Text = lineName, FontSize = S(12), Foreground = UiHelpers.Brush(p.Fg), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock
+            {
+                Text = line.LineName,
+                FontSize = S(line.IsGroup ? 12 : 11.5),
+                FontWeight = line.IsGroup ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = UiHelpers.Brush(line.IsGroup ? p.Fg : p.Sub),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
 
-            var track = new Grid { Height = 7, CornerRadius = new CornerRadius(3), Background = UiHelpers.Brush(22, 128, 128, 128), VerticalAlignment = VerticalAlignment.Center };
-            if (!masked)
+            var track = new Grid { Height = line.IsGroup ? 7 : 5, CornerRadius = new CornerRadius(3), Background = UiHelpers.Brush(22, 128, 128, 128), VerticalAlignment = VerticalAlignment.Center };
+            if (!masked && !line.IsRatio && line.Value is decimal val && val != 0)
             {
                 var ratio = Math.Clamp((double)(Math.Abs(val) / maxAbs), 0.04, 1.0);
                 track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ratio, GridUnitType.Star) });
@@ -1419,24 +1477,62 @@ public sealed class ReconLookupView : Grid
                 {
                     CornerRadius = new CornerRadius(3),
                     Background = val < 0 ? UiHelpers.Brush(p.Sub) : UiHelpers.Brush(p.Good),
-                    Opacity = val < 0 ? 0.45 : 0.85
+                    Opacity = line.IsGroup ? (val < 0 ? 0.65 : 0.92) : (val < 0 ? 0.42 : 0.72)
                 });
             }
             Grid.SetColumn(track, 1);
             row.Children.Add(track);
 
+            string amtText;
+            RgbColor amtColor;
+            if (masked)
+            {
+                amtText = "已隐藏";
+                amtColor = p.Muted;
+            }
+            else if (!line.Value.HasValue)
+            {
+                amtText = "未出数";
+                amtColor = p.Muted;
+            }
+            else if (line.IsRatio)
+            {
+                var pct = Math.Abs(line.Value.Value) <= 1m ? line.Value.Value * 100m : line.Value.Value;
+                amtText = $"{pct:F1}%";
+                amtColor = line.Value.Value < 0 ? p.Bad : p.Fg;
+            }
+            else
+            {
+                amtText = ApiValueHelpers.FormatYuan(line.Value.Value);
+                amtColor = line.IsGroup ? p.Fg : p.Sub;
+            }
+
             var amt = new TextBlock
             {
-                Text = masked ? "已隐藏" : ApiValueHelpers.FormatYuan(val),
+                Text = amtText,
                 FontFamily = FontCatalog.MonospaceFont,
-                FontSize = S(12),
-                Foreground = UiHelpers.Brush(masked ? p.Muted : p.Fg),
+                FontSize = S(line.IsGroup ? 12 : 11.5),
+                FontWeight = line.IsGroup && line.Value.HasValue && !masked ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = UiHelpers.Brush(amtColor),
                 VerticalAlignment = VerticalAlignment.Center
             };
             Grid.SetColumn(amt, 2);
             row.Children.Add(amt);
 
-            _inspectorRoot.Children.Add(row);
+            if (line.IsGroup)
+            {
+                _inspectorRoot.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Background = UiHelpers.Brush(14, 128, 128, 128),
+                    Margin = new Thickness(0, 3, 0, 1),
+                    Child = row
+                });
+            }
+            else
+            {
+                _inspectorRoot.Children.Add(row);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(r.ShopId))
@@ -1470,64 +1566,57 @@ public sealed class ReconLookupView : Grid
         _kpiHost.Visibility = Visibility.Visible;
         _kpiHost.Padding = new Thickness(24, 0, 24, 12);
 
-        decimal income = 0;
-        decimal deductions = 0;
-        var hidPositiveProfit = false;
-        foreach (var shop in _store.LedgerShops)
-        {
-            foreach (var line in shop.Lines)
-            {
-                var sensitive = IsSensitiveLedgerLine(line.LineName);
-                if (line.Value > 0)
-                {
-                    if (sensitive && !_store.CanViewCostData)
-                    {
-                        hidPositiveProfit = true;
-                        continue;
-                    }
-                    income += line.Value;
-                }
-                else if (line.Value < 0)
-                {
-                    deductions += line.Value;
-                }
-            }
-        }
+        // 严格仅汇总顶层大类科目（g_revenue / g_platform / g_fulfillment+g_promotion / g_goods），杜绝父子科目重复叠加
+        var shops = _store.LedgerShops;
+        var revCount = shops.Count(s => s.Revenue.HasValue);
+        var totalRev = shops.Where(s => s.Revenue.HasValue).Sum(s => s.Revenue!.Value);
 
-        var incomeText = !_store.CanViewCostData && income == 0 && hidPositiveProfit
-            ? "无权查看"
-            : ApiValueHelpers.FormatYuan(income);
-        var deductionText = _store.CanViewCostData ? ApiValueHelpers.FormatYuan(deductions) : "按权限隐藏";
+        var platCount = shops.Count(s => s.PlatformFee.HasValue);
+        var totalPlat = shops.Where(s => s.PlatformFee.HasValue).Sum(s => s.PlatformFee!.Value);
+
+        var fpCount = shops.Count(s => s.FulfillmentAndPromo.HasValue);
+        var totalFp = shops.Where(s => s.FulfillmentAndPromo.HasValue).Sum(s => s.FulfillmentAndPromo!.Value);
+
+        var goodsCount = shops.Count(s => s.GoodsCost.HasValue);
+        var totalGoods = shops.Where(s => s.GoodsCost.HasValue).Sum(s => s.GoodsCost!.Value);
+        var closedCount = shops.Count(s => string.Equals(s.State, "closed", StringComparison.OrdinalIgnoreCase));
+
+        var revText = revCount > 0 ? ApiValueHelpers.FormatYuan(totalRev) : "未出数";
+        var platText = platCount > 0 ? ApiValueHelpers.FormatYuan(totalPlat) : "未出数";
+        var fpText = fpCount > 0 ? ApiValueHelpers.FormatYuan(totalFp) : "未出数";
+        var goodsText = !_store.CanViewCostData
+            ? "按权限隐藏"
+            : (goodsCount > 0 ? ApiValueHelpers.FormatYuan(totalGoods) : "未出数");
 
         var strip = new Grid { ColumnSpacing = 8 };
         for (var i = 0; i < 4; i++)
             strip.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        (string Label, string Value, bool Muted)[] cards =
+        (string Label, string Value, string Sub, bool Muted)[] cards =
         [
-            ("覆盖店铺数", $"{_store.LedgerShops.Count} 家", false),
-            ("账期月份", string.IsNullOrWhiteSpace(_store.ReconBusinessMonth) ? "—" : _store.ReconBusinessMonth, false),
-            ("正向收入科目合计", incomeText, incomeText == "无权查看"),
-            ("成本与扣项合计", deductionText, deductionText == "按权限隐藏")
+            ($"到账销售收入（{revCount}/{shops.Count} 店已出数）", revText, $"{_store.ReconBusinessMonth} · {closedCount} 店已结账", revCount == 0),
+            ($"平台费用（{platCount} 店）", platText, "服务费 / 营销 / 赔付 / 跨境", platCount == 0),
+            ($"履约与营销投入（{fpCount} 店）", fpText, "发货运费 / 推广 / 售后 / 佣金", fpCount == 0),
+            ($"商品成本（{goodsCount}/{shops.Count} 店）", goodsText, goodsCount == 0 && _store.CanViewCostData ? "待导入月度成本账单" : "产品 / 代发 / 补发成本", !_store.CanViewCostData || goodsCount == 0)
         ];
         for (var i = 0; i < cards.Length; i++)
         {
-            var card = BuildSummaryCard(cards[i].Label, cards[i].Value, cards[i].Muted, p);
+            var card = BuildSummaryCard(cards[i].Label, cards[i].Value, cards[i].Sub, cards[i].Muted, p);
             Grid.SetColumn(card, i);
             strip.Children.Add(card);
         }
         _kpiHost.Children.Add(strip);
     }
 
-    private Border BuildSummaryCard(string label, string value, bool muted, ThemePalette p)
+    private Border BuildSummaryCard(string label, string value, string sub, bool muted, ThemePalette p)
     {
-        var box = new StackPanel { Spacing = 3 };
+        var box = new StackPanel { Spacing = 2 };
         box.Children.Add(new TextBlock
         {
             Text = label,
             FontSize = S(11),
             Foreground = UiHelpers.Brush(p.Muted),
-            TextWrapping = TextWrapping.Wrap
+            TextTrimming = TextTrimming.CharacterEllipsis
         });
         box.Children.Add(new TextBlock
         {
@@ -1536,12 +1625,19 @@ public sealed class ReconLookupView : Grid
             FontSize = S(15),
             FontWeight = FontWeights.SemiBold,
             Foreground = UiHelpers.Brush(muted ? p.Muted : p.Fg),
-            TextWrapping = TextWrapping.Wrap
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        box.Children.Add(new TextBlock
+        {
+            Text = sub,
+            FontSize = S(10.5),
+            Foreground = UiHelpers.Brush(p.Muted),
+            TextTrimming = TextTrimming.CharacterEllipsis
         });
         return new Border
         {
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 8, 10, 8),
+            Padding = new Thickness(11, 8, 11, 8),
             Background = UiHelpers.Brush(p.Card),
             BorderBrush = UiHelpers.Brush(p.Line),
             BorderThickness = new Thickness(1),
@@ -1561,16 +1657,21 @@ public sealed class ReconLookupView : Grid
             }
 
             var canCost = _store.CanViewCostData;
+            string FmtOpt(decimal? v) => v.HasValue ? v.Value.ToString("0.00") : "未出数";
             var summary = new SheetSpec(
                 "店铺汇总",
-                ["店铺", "平台", "账期", "状态", "主要金额"],
+                ["店铺", "平台", "账期", "状态", "到账销售收入", "平台费用", "履约与营销投入", "商品成本", "账期利润"],
                 shops.Select(r => (IReadOnlyList<string>)
                 [
                     r.ShopName,
                     r.Platform,
                     r.Period,
-                    r.State,
-                    r.PrimaryAmount.ToString("0.00")
+                    FormatLedgerState(r.State),
+                    FmtOpt(r.Revenue),
+                    FmtOpt(r.PlatformFee),
+                    FmtOpt(r.FulfillmentAndPromo),
+                    canCost ? FmtOpt(r.GoodsCost) : "无权查看",
+                    canCost ? FmtOpt(r.NetProfit) : "无权查看"
                 ]).ToList());
 
             var detailRows = new List<IReadOnlyList<string>>();
@@ -1578,18 +1679,26 @@ public sealed class ReconLookupView : Grid
             {
                 foreach (var line in shop.Lines)
                 {
-                    var hidden = !canCost && IsSensitiveLedgerLine(line.LineName);
+                    var hidden = !canCost && IsSensitiveLedgerLine(line);
+                    var valStr = hidden
+                        ? "无权查看"
+                        : (!line.Value.HasValue
+                            ? "未出数"
+                            : (line.IsRatio
+                                ? $"{(Math.Abs(line.Value.Value) <= 1m ? line.Value.Value * 100m : line.Value.Value):0.0}%"
+                                : line.Value.Value.ToString("0.00")));
                     detailRows.Add((IReadOnlyList<string>)
                     [
                         shop.ShopName,
                         shop.Platform,
                         shop.Period,
+                        line.IsGroup ? "大类汇总" : "明细子项",
                         line.LineName,
-                        hidden ? "无权查看" : line.Value.ToString("0.00")
+                        valStr
                     ]);
                 }
             }
-            var detail = new SheetSpec("科目明细", ["店铺", "平台", "账期", "科目", "金额"], detailRows);
+            var detail = new SheetSpec("科目明细", ["店铺", "平台", "账期", "层级", "科目", "数值"], detailRows);
             var bytes = SpreadsheetExportHelper.BuildXlsx([summary, detail]);
 
             var fileName = $"店铺对账_{_store.ReconBusinessMonth}_{DateTime.Now:HHmmss}.xlsx";
@@ -1606,9 +1715,19 @@ public sealed class ReconLookupView : Grid
         }
     }
 
-    private static bool IsSensitiveLedgerLine(string? name)
-        => !string.IsNullOrEmpty(name)
-           && (name.Contains("成本", StringComparison.Ordinal)
-               || name.Contains("毛利", StringComparison.Ordinal)
-               || name.Contains("利润", StringComparison.Ordinal));
+    private static string FormatLedgerState(string? state) => (state ?? "").Trim().ToLowerInvariant() switch
+    {
+        "open" => "核算中",
+        "closed" or "settled" => "已结账",
+        "pending" => "待出数",
+        "draft" => "草稿",
+        _ => string.IsNullOrWhiteSpace(state) ? "—" : state!
+    };
+
+    private static bool IsSensitiveLedgerLine(OaLedgerLine line)
+        => line.LineId is "g_goods" or "n_goods" or "n_dropship" or "n_reshipment" or "gross_profit" or "net_profit" or "net_margin"
+           || (!string.IsNullOrEmpty(line.LineName)
+               && (line.LineName.Contains("成本", StringComparison.Ordinal)
+                   || line.LineName.Contains("毛利", StringComparison.Ordinal)
+                   || line.LineName.Contains("利润", StringComparison.Ordinal)));
 }

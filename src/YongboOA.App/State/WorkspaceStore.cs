@@ -146,7 +146,17 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
     public string? SelectedBillId { get; private set; }
     public string? SelectedOrderId { get; private set; }
     public string? SelectedReconShopId { get; private set; }
-    public string ReconBusinessMonth { get; private set; } = DriveUploadPlanner.CurrentBusinessMonth();
+    public string ReconBusinessMonth { get; private set; } = ResolveDefaultReconMonth();
+
+    private static string ResolveDefaultReconMonth()
+    {
+        var now = DateTimeOffset.Now;
+        // 遵循业务口径：每月 1~12 号当月站外账单尚未导完，默认先看上月已出数账期；13 号起默认看当月
+        var target = now.Day <= 12
+            ? new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, now.Offset).AddMonths(-1)
+            : now;
+        return target.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    }
     public string RequestedPeopleTab { get; set; } = "roster";
     public string OrderSearchQuery { get; set; } = "";
     public string OrderFilterView { get; private set; } = "全部";
@@ -1091,28 +1101,64 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             if (_ledgerShops.Count == 0)
                 SetModuleBanner(OaModule.Recon, new ModuleStatusBanner(ModuleAccessState.Loading, "正在加载店铺对账台账..."));
 
-            var res = await Api.Dashboard.ListOrderLedgerAsync(from, to, SelectedShopId).ConfigureAwait(false);
-            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
-            var grouped = res.Rows
+            // 后端 /oa-api/orders/ledger 按科目行分页（每页 100 行，每家店约 22 个科目），循环拉全当月所有店铺避免截断
+            var allRows = new List<OaOrderLedgerRowDto>();
+            const int pageSize = 100;
+            const int maxPages = 30;
+            for (var page = 0; page < maxPages; page++)
+            {
+                var res = await Api.Dashboard.ListOrderLedgerAsync(from, to, SelectedShopId, offset: page * pageSize).ConfigureAwait(false);
+                if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+                if (res.Rows is { Count: > 0 })
+                    allRows.AddRange(res.Rows);
+                if (!res.HasMore || res.Rows == null || res.Rows.Count < pageSize)
+                    break;
+            }
+
+            var grouped = allRows
                 .GroupBy(r => (ShopId: JsonStr(r.ShopId), Period: r.Period ?? ""))
                 .Select(g =>
                 {
-                    var lines = g.Select(x => (string.IsNullOrWhiteSpace(x.Name) ? (x.LineId ?? "科目") : x.Name!, JsonDec(x.Value))).ToList();
+                    var lines = g.Select(x =>
+                    {
+                        var lid = (x.LineId ?? "").Trim();
+                        var name = string.IsNullOrWhiteSpace(x.Name) ? (string.IsNullOrWhiteSpace(lid) ? "科目" : lid) : x.Name!;
+                        var val = JsonNullableDec(x.Value);
+                        var isRatio = string.Equals(lid, "net_margin", StringComparison.OrdinalIgnoreCase);
+                        var isGroup = lid.StartsWith("g_", StringComparison.OrdinalIgnoreCase)
+                            || lid is "gross_profit" or "net_profit" or "net_margin";
+                        return new OaLedgerLine(lid, name, val, isGroup, isRatio);
+                    }).ToList();
+
+                    decimal? LineVal(string id) => lines.FirstOrDefault(l => string.Equals(l.LineId, id, StringComparison.OrdinalIgnoreCase))?.Value;
+                    var revenue = LineVal("g_revenue") ?? LineVal("n_receipt");
+                    var platformFee = LineVal("g_platform");
+                    var fulfillment = LineVal("g_fulfillment");
+                    var promotion = LineVal("g_promotion");
+                    decimal? fulfillAndPromo = (fulfillment.HasValue || promotion.HasValue)
+                        ? (fulfillment ?? 0m) + (promotion ?? 0m)
+                        : null;
+                    var goodsCost = LineVal("g_goods");
+                    var netProfit = LineVal("net_profit");
+
                     var first = g.First();
-                    var primary = lines.FirstOrDefault(l => l.Item1.Contains("收入") || l.Item1.Contains("实收") || l.Item1.Contains("销售")).Item2;
-                    if (primary == 0 && lines.Count > 0) primary = lines.Max(l => Math.Abs(l.Item2));
                     var shopRec = _shops.FirstOrDefault(s => s.ShopId == g.Key.ShopId);
                     return new OaLedgerShopRecord(
                         g.Key.ShopId,
                         shopRec?.ShopName ?? $"店铺 #{g.Key.ShopId}",
                         shopRec?.Platform ?? "平台",
-                        string.IsNullOrWhiteSpace(g.Key.Period) ? "近期" : g.Key.Period,
-                        string.IsNullOrWhiteSpace(first.State) ? "已核算" : first.State!,
-                        primary,
+                        string.IsNullOrWhiteSpace(g.Key.Period) ? month : g.Key.Period,
+                        string.IsNullOrWhiteSpace(first.State) ? "open" : first.State!,
+                        revenue,
+                        platformFee,
+                        fulfillAndPromo,
+                        goodsCost,
+                        netProfit,
                         lines);
                 })
                 .OrderByDescending(x => x.Period)
-                .ThenByDescending(x => x.PrimaryAmount)
+                .ThenByDescending(x => x.Revenue ?? decimal.MinValue)
+                .ThenBy(x => x.ShopName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             _moduleLastLoaded[OaModule.Recon] = DateTimeOffset.UtcNow;
@@ -2843,12 +2889,20 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         };
     }
 
-    private static decimal JsonDec(JsonElement? el)
+    private static decimal JsonDec(JsonElement? el) => JsonNullableDec(el) ?? 0m;
+
+    private static decimal? JsonNullableDec(JsonElement? el)
     {
-        if (!el.HasValue) return 0m;
+        if (!el.HasValue) return null;
+        if (el.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return null;
         if (el.Value.ValueKind == JsonValueKind.Number && el.Value.TryGetDecimal(out var d)) return d;
-        if (el.Value.ValueKind == JsonValueKind.String) return ApiValueHelpers.ParseDecimal(el.Value.GetString()) ?? 0m;
-        return 0m;
+        if (el.Value.ValueKind == JsonValueKind.String)
+        {
+            var s = el.Value.GetString();
+            if (string.IsNullOrWhiteSpace(s)) return null;
+            return ApiValueHelpers.ParseDecimal(s);
+        }
+        return null;
     }
 
     private static long JsonLong(JsonElement? el)

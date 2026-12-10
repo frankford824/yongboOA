@@ -183,14 +183,25 @@ public sealed record OaOrderRecord(
     decimal PayableAmount,
     decimal CollectedAmount);
 
+public sealed record OaLedgerLine(
+    string LineId,
+    string LineName,
+    decimal? Value,
+    bool IsGroup,
+    bool IsRatio);
+
 public sealed record OaLedgerShopRecord(
     string ShopId,
     string ShopName,
     string Platform,
     string Period,
     string State,
-    decimal PrimaryAmount,
-    IReadOnlyList<(string LineName, decimal Value)> Lines);
+    decimal? Revenue,
+    decimal? PlatformFee,
+    decimal? FulfillmentAndPromo,
+    decimal? GoodsCost,
+    decimal? NetProfit,
+    IReadOnlyList<OaLedgerLine> Lines);
 
 public sealed record OaProductRecord(
     string Sku,
