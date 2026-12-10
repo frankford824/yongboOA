@@ -379,4 +379,51 @@ public sealed class AssetWorkbenchAndSettlementTests
         Assert.Contains("\"含,逗号\"", csvText);
         Assert.Contains("\"含\"\"引号\"", csvText);
     }
+
+    // =========================================================================
+    // 7. 最近 50 次发布对齐回归测试：PieceworkGross 口径 / 删除溯源游标 / 多选分类 / 跨目录提交
+    // =========================================================================
+    [Fact]
+    public void PieceworkGross_ReconcilesNormalAndSupplementAmounts()
+    {
+        var supplementOnly = new SettlementPayrollRowDto { RowType = "supplement_piecework", GrossAmount = 0m, SupplementAmount = 185.50m };
+        Assert.Equal(185.50m, supplementOnly.PieceworkGross);
+
+        var combined = new SettlementReportRowDto { RowType = "total", GrossAmount = 1200.10m, SupplementAmount = 99.90m };
+        Assert.Equal(1300.00m, combined.PieceworkGross);
+    }
+
+    [Fact]
+    public async Task DeletionTraces_DriveMultiCategory_AndSupplementsFilters_MatchServerContracts()
+    {
+        var capturedUrls = new List<string>();
+        var mock = new MockHandler((req, _) =>
+        {
+            capturedUrls.Add(req.RequestUri!.PathAndQuery);
+            if (req.RequestUri.AbsolutePath == "/v1/asset-workbench/events")
+            {
+                return Task.FromResult(JsonResp("""{"data":[{"id":99,"event_type":"file.deleted","reason":"重复上传","created_at":"2026-12-09T08:00:00Z","deletion_trace":{"submission_no":"SUB-1","filename":"a.psd","business_month":"2026-12"}}],"meta":{"total":1}}"""));
+            }
+            if (req.RequestUri.AbsolutePath == "/v1/asset-workbench/drive/files")
+                return Task.FromResult(JsonResp("""{"data":[],"meta":{"total":0}}"""));
+            if (req.RequestUri.AbsolutePath == "/v1/asset-workbench/settlement/supplements")
+                return Task.FromResult(JsonResp("""{"data":[],"meta":{"total":0}}"""));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        using var transport = new YongboHttpTransport("https://oa.yongbo.cloud", ApiAuthMode.UnifiedOaCookie, customHandlerFactory: () => mock);
+        var admin = new WorkbenchAdminClient(transport);
+        var drive = new WorkbenchDriveClient(transport, new TransferClient(transport));
+        var settle = new WorkbenchSettlementClient(transport);
+
+        var traces = await admin.ListAllDeletionTracesAsync(date: "2026-12-09");
+        Assert.Single(traces);
+        Assert.Contains(capturedUrls, u => u.Contains("view=deletions") && u.Contains("date=2026-12-09"));
+
+        await drive.ListDriveFilesFullAsync(dirIds: [3, 5], supplementDate: "2026-12-05", workerType: "parttime");
+        Assert.Contains(capturedUrls, u => u.Contains("dir_ids=3%2C5") && u.Contains("supplement_date=2026-12-05") && u.Contains("worker_type=parttime"));
+
+        await settle.ListSupplementsAsync(businessMonth: "2026-12", difficultyClass: "B", orderNo: "ORD-9", status: "active", supplementDateFrom: "2026-12-01", supplementDateTo: "2026-12-10");
+        Assert.Contains(capturedUrls, u => u.Contains("difficulty_class=B") && u.Contains("order_no=ORD-9") && u.Contains("supplement_date_from=2026-12-01"));
+    }
 }

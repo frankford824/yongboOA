@@ -129,6 +129,29 @@ public sealed class SettlementWorkbenchView : Grid
     // =========================================================================
     private void BuildMyIncomeTab(StackPanel root, ThemePalette p)
     {
+        // 对齐服务端 2c9c2fd1：自助补录权限独立于收入金额可见性开关，即使隐藏收入也可正常发起自助补录
+        if (_store.MySupplementMonths.Count > 0)
+        {
+            var suppBanner = new Grid { ColumnSpacing = 12 };
+            suppBanner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            suppBanner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            suppBanner.Children.Add(new TextBlock
+            {
+                Text = $"管理员已为您开放历史月份自助补录：{string.Join("、", _store.MySupplementMonths)}",
+                FontSize = S(12.5),
+                Foreground = UiHelpers.Brush(p.Fg),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            });
+            var suppBtn = UiHelpers.PrimaryButton("立即自助补录", p, S(12), () =>
+            {
+                if (XamlRoot != null) _ = AssetWorkbenchDialogs.ShowSelfSupplementDialogAsync(_store, XamlRoot);
+            });
+            Grid.SetColumn(suppBtn, 1);
+            suppBanner.Children.Add(suppBtn);
+            root.Children.Add(UiHelpers.Card(suppBanner, p));
+        }
+
         if (_store.IsPersonalSettlementExplicitlyHidden)
         {
             var hiddenBox = new StackPanel { Spacing = 8, Padding = new Thickness(16, 22, 16, 22), HorizontalAlignment = HorizontalAlignment.Center };
@@ -148,27 +171,6 @@ public sealed class SettlementWorkbenchView : Grid
 
         if (_store.SettlementMetrics.Length > 0)
             root.Children.Add(OperationsViews.BuildMetricsRow(_store.SettlementMetrics, p, S));
-
-        if (_store.MySupplementMonths.Count > 0)
-        {
-            var suppBanner = new Grid { ColumnSpacing = 12 };
-            suppBanner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            suppBanner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            suppBanner.Children.Add(new TextBlock
-            {
-                Text = $"管理员已为您开放历史月份自助补录：{string.Join("、", _store.MySupplementMonths)}",
-                FontSize = S(12.5),
-                Foreground = UiHelpers.Brush(p.Fg),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            var suppBtn = UiHelpers.PrimaryButton("立即自助补录", p, S(12), () =>
-            {
-                if (XamlRoot != null) _ = AssetWorkbenchDialogs.ShowSelfSupplementDialogAsync(_store, XamlRoot);
-            });
-            Grid.SetColumn(suppBtn, 1);
-            suppBanner.Children.Add(suppBtn);
-            root.Children.Add(UiHelpers.Card(suppBanner, p));
-        }
 
         var months = _store.MySettlementDetail?.Months ?? [];
         var table = new StackPanel();
@@ -309,7 +311,7 @@ public sealed class SettlementWorkbenchView : Grid
                 row.Children.Add(Cell($"{r.PayeeName ?? $"UID {r.PayeeUserId}"} ({r.PersonnelNo ?? ""})", p.Fg, bold: true));
                 AddCell(row, 1, r.RowType == "supplement_piecework" ? "补录" : "常规", p.Sub);
                 AddCell(row, 2, $"{r.ItemCount}/{r.PageCount}", p.Fg, mono: true, right: true);
-                AddCell(row, 3, ApiValueHelpers.FormatYuan(r.GrossAmount), p.Sub, mono: true, right: true);
+                AddCell(row, 3, ApiValueHelpers.FormatYuan(r.PieceworkGross), p.Sub, mono: true, right: true);
                 var actualDed = r.QualityActualDeductionAmount ?? r.DeductionAmount;
                 AddCell(row, 4, $"{r.ErrorCount}次 / {ApiValueHelpers.FormatYuan(actualDed)}", actualDed > 0 ? p.Bad : p.Muted, mono: true, right: true);
                 AddCell(row, 5, ApiValueHelpers.FormatYuan(r.WelfareAmount + r.AdjustmentAmount), p.Sub, mono: true, right: true);
@@ -477,6 +479,7 @@ public sealed class SettlementWorkbenchView : Grid
             if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowUpsertSupplementPermissionDialogAsync(_store, XamlRoot, _store.SettleBusinessMonth);
         }));
         bar.Children.Add(UiHelpers.QuietButton("Excel 批量导入补录", p, S(12), false, () => _ = ImportSupplementsExcelAsync()));
+        bar.Children.Add(UiHelpers.QuietButton("导出补录 (.xlsx)", p, S(12), false, () => _ = ExportSupplementsXlsxAsync()));
         if (_store.SelectedSupplementIds.Count > 0)
         {
             bar.Children.Add(UiHelpers.DangerButton($"批量删除已选 ({_store.SelectedSupplementIds.Count})", p, S(12), () =>
@@ -485,6 +488,62 @@ public sealed class SettlementWorkbenchView : Grid
             }));
         }
         root.Children.Add(bar);
+
+        // 对齐 38475819：补录记录多维筛选栏（单号 / 难度 / 状态 / 补录日期范围）
+        var filterRow = new Grid { ColumnSpacing = 8 };
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var orderFilterBox = new TextBox { PlaceholderText = "按单号/作品名筛选...", Text = _store.SettleSuppOrderQuery };
+        var diffFilterBox = new TextBox { PlaceholderText = "难度(如A/B)", Text = _store.SettleSuppDifficultyFilter, Width = 104 };
+        var statusOptions = new (string Val, string Label)[] { ("", "全部状态"), ("active", "有效"), ("settled", "已入结算"), ("voided", "已作废") };
+        var statusCombo = new ComboBox
+        {
+            ItemsSource = statusOptions.Select(x => x.Label).ToList(),
+            SelectedIndex = Math.Max(0, Array.FindIndex(statusOptions, x => string.Equals(x.Val, _store.SettleSuppStatusFilter, StringComparison.OrdinalIgnoreCase))),
+            Width = 112
+        };
+        var dateFromPicker = UiHelpers.CreateDatePicker(_store.SettleSuppDateFrom, p, placeholder: "补录起始日", defaultToToday: false);
+        dateFromPicker.Width = 136;
+        var dateToPicker = UiHelpers.CreateDatePicker(_store.SettleSuppDateTo, p, placeholder: "补录截止日", defaultToToday: false);
+        dateToPicker.Width = 136;
+
+        void ApplySuppFilters()
+        {
+            _store.SettleSuppOrderQuery = orderFilterBox.Text.Trim();
+            _store.SettleSuppDifficultyFilter = diffFilterBox.Text.Trim();
+            _store.SettleSuppStatusFilter = statusOptions[Math.Clamp(statusCombo.SelectedIndex, 0, statusOptions.Length - 1)].Val;
+            _store.SettleSuppDateFrom = UiHelpers.ReadDateString(dateFromPicker, "");
+            _store.SettleSuppDateTo = UiHelpers.ReadDateString(dateToPicker, "");
+            _ = _store.RefreshActiveSettlementTabAsync(force: true);
+        }
+
+        orderFilterBox.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) ApplySuppFilters(); };
+        diffFilterBox.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) ApplySuppFilters(); };
+
+        var filterBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        filterBtns.Children.Add(UiHelpers.QuietButton("筛选", p, S(12), true, ApplySuppFilters));
+        filterBtns.Children.Add(UiHelpers.QuietButton("重置", p, S(12), false, () =>
+        {
+            _store.SettleSuppOrderQuery = "";
+            _store.SettleSuppDifficultyFilter = "";
+            _store.SettleSuppStatusFilter = "";
+            _store.SettleSuppDateFrom = "";
+            _store.SettleSuppDateTo = "";
+            _ = _store.RefreshActiveSettlementTabAsync(force: true);
+        }));
+
+        filterRow.Children.Add(orderFilterBox);
+        Grid.SetColumn(diffFilterBox, 1); filterRow.Children.Add(diffFilterBox);
+        Grid.SetColumn(statusCombo, 2); filterRow.Children.Add(statusCombo);
+        Grid.SetColumn(dateFromPicker, 3); filterRow.Children.Add(dateFromPicker);
+        Grid.SetColumn(dateToPicker, 4); filterRow.Children.Add(dateToPicker);
+        Grid.SetColumn(filterBtns, 5); filterRow.Children.Add(filterBtns);
+        root.Children.Add(UiHelpers.Card(filterRow, p, new Thickness(12, 10, 12, 10)));
 
         // 已配置的自助补录权限清单
         if (_store.SupplementPermissions.Count > 0)
@@ -608,7 +667,7 @@ public sealed class SettlementWorkbenchView : Grid
         {
             root.Children.Add(OperationsViews.BuildMetricsRow([
                 ("总计件/总页数", $"{tot.ItemCount} / {tot.PageCount}", $"{report.BusinessMonth} · {tot.OrderCount} 单", true),
-                ("计件毛总额", ApiValueHelpers.FormatYuan(tot.GrossAmount), $"系数合计 {tot.MonthlyCoefficient:F2}", false),
+                ("计件毛总额", ApiValueHelpers.FormatYuan(tot.PieceworkGross), $"系数合计 {tot.MonthlyCoefficient:F2}", false),
                 ("质检实际扣款", ApiValueHelpers.FormatYuan(tot.QualityActualDeductionAmount), $"出错 {tot.ErrorCount} 次 · 出错率 {tot.MonthlyErrorRate * 100:F2}%", false),
                 ("应发净额合计", ApiValueHelpers.FormatYuan(tot.ActualNetAmount != 0 || tot.QualityActualDeductionAmount != 0 ? tot.ActualNetAmount : tot.NetAmount), "含福利/补录/调整", false)
             ], p, S));
@@ -632,7 +691,7 @@ public sealed class SettlementWorkbenchView : Grid
                 AddCell(row, 2, $"{r.ItemCount}/{r.PageCount}", p.Fg, mono: true, right: true);
                 AddCell(row, 3, r.MonthlyCoefficient.ToString("F2"), p.Sub, mono: true, right: true);
                 AddCell(row, 4, $"{r.MonthlyErrorRate * 100:F2}%", r.MonthlyErrorRate > 0.05m ? p.Bad : p.Sub, mono: true, right: true);
-                AddCell(row, 5, ApiValueHelpers.FormatYuan(r.GrossAmount), p.Sub, mono: true, right: true);
+                AddCell(row, 5, ApiValueHelpers.FormatYuan(r.PieceworkGross), p.Sub, mono: true, right: true);
                 var effNet = r.ActualNetAmount != 0 || r.QualityActualDeductionAmount != 0 ? r.ActualNetAmount : r.NetAmount;
                 AddCell(row, 6, ApiValueHelpers.FormatYuan(effNet), effNet < 0 ? p.Bad : p.Fg, bold: true, mono: true, right: true);
                 table.Children.Add(WrapRow(row, i < rows.Count - 1, p));
@@ -669,13 +728,19 @@ public sealed class SettlementWorkbenchView : Grid
                 if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateOrSupersedePriceMatrixDialogAsync(_store, XamlRoot);
             }));
 
+            var orderedMatrix = _store.PricingMatrixRows
+                .OrderBy(r => r.WorkerType, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.DifficultyClass, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(r => r.JobGrade, StringComparer.OrdinalIgnoreCase)
+                .ThenByDescending(r => r.Enabled)
+                .ToList();
             var table = new StackPanel();
-            table.Children.Add(MakeTableHeader([("ID / 工种职级", 1.4, false), ("难度", 0.7, false), ("单价", 0.9, true), ("生效区间", 1.4, false), ("状态", 0.7, false), ("操作", 1.7, false)], p));
-            for (var i = 0; i < _store.PricingMatrixRows.Count; i++)
+            table.Children.Add(MakeTableHeader([("ID / 工种职级", 1.35, false), ("难度", 0.65, false), ("单价", 0.85, true), ("生效区间", 1.35, false), ("状态", 0.65, false), ("操作", 2.05, false)], p));
+            for (var i = 0; i < orderedMatrix.Count; i++)
             {
-                var r = _store.PricingMatrixRows[i];
+                var r = orderedMatrix[i];
                 var cap = r;
-                var row = MakeRow([1.4, 0.7, 0.9, 1.4, 0.7, 1.7]);
+                var row = MakeRow([1.35, 0.65, 0.85, 1.35, 0.65, 2.05]);
                 row.Children.Add(Cell($"#{r.Id} · {WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} / {r.JobGrade}", p.Fg, bold: true));
                 AddCell(row, 1, r.DifficultyClass, p.Fg, mono: true);
                 AddCell(row, 2, ApiValueHelpers.FormatYuan(r.UnitPrice), p.Fg, bold: true, mono: true, right: true);
@@ -685,7 +750,11 @@ public sealed class SettlementWorkbenchView : Grid
                 var ops = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
                 ops.Children.Add(UiHelpers.QuietButton("版本替代", p, S(11), false, () =>
                 {
-                    if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateOrSupersedePriceMatrixDialogAsync(_store, XamlRoot, cap);
+                    if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateOrSupersedePriceMatrixDialogAsync(_store, XamlRoot, supersedeFrom: cap);
+                }));
+                ops.Children.Add(UiHelpers.QuietButton("复制", p, S(11), false, () =>
+                {
+                    if (XamlRoot != null) _ = SettlementWorkbenchDialogs.ShowCreateOrSupersedePriceMatrixDialogAsync(_store, XamlRoot, copyFrom: cap);
                 }));
                 ops.Children.Add(UiHelpers.QuietButton(r.Enabled ? "停用" : "启用", p, S(11), false, () =>
                 {
@@ -701,7 +770,7 @@ public sealed class SettlementWorkbenchView : Grid
                 }));
                 Grid.SetColumn(ops, 5);
                 row.Children.Add(ops);
-                table.Children.Add(WrapRow(row, i < _store.PricingMatrixRows.Count - 1, p));
+                table.Children.Add(WrapRow(row, i < orderedMatrix.Count - 1, p));
             }
             root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
         }
@@ -859,11 +928,38 @@ public sealed class SettlementWorkbenchView : Grid
         }
         else
         {
-            // 批量重算（两步安全流：Preview -> Confirm，支持下拉选择目标单价规则）
+            // 对齐 ef6b5eb2 / cfb51171：批量重算（按规则生效日联动提交日期区间 + 多选指定人员 + 两步预检确认 + 确认回执）
             var form = new StackPanel { Spacing = 10 };
-            form.Children.Add(new TextBlock { Text = "批量重算安全流程（第一步：预检影响范围与差额；第二步：确认执行重算）", FontSize = S(13.5), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+            form.Children.Add(new TextBlock { Text = "批量重算安全流程（按作品原提交日匹配，已入结算批次的作品自动跳过）", FontSize = S(13.5), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+
+            if (_store.LastBatchRepriceReceipt is { } receipt)
+            {
+                var diffAmt = receipt.NewGross - receipt.OldGross;
+                var recStack = new StackPanel { Spacing = 6, Padding = new Thickness(12, 10, 12, 10) };
+                recStack.Children.Add(new TextBlock { Text = "✓ 批量重算已执行完成（确认回执）", FontSize = S(13), FontWeight = FontWeights.Bold, Foreground = UiHelpers.Brush(p.Good) });
+                if (!string.IsNullOrWhiteSpace(_store.LastBatchRepriceReceiptSummary))
+                    recStack.Children.Add(new TextBlock { Text = _store.LastBatchRepriceReceiptSummary, FontSize = S(12), Foreground = UiHelpers.Brush(p.Fg) });
+                recStack.Children.Add(new TextBlock
+                {
+                    Text = $"更新条数：{receipt.Updated} 条 · 原计件总额：{ApiValueHelpers.FormatYuan(receipt.OldGross)} → 新计件总额：{ApiValueHelpers.FormatYuan(receipt.NewGross)}（差额 {(diffAmt >= 0 ? "+" : "")}{ApiValueHelpers.FormatYuan(diffAmt)}）",
+                    FontFamily = FontCatalog.MonospaceFont,
+                    FontSize = S(12),
+                    Foreground = UiHelpers.Brush(p.Fg),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                recStack.Children.Add(UiHelpers.QuietButton("关闭回执并继续重算", p, S(11.5), false, () => _store.ClearBatchRepriceReceipt()));
+                form.Children.Add(new Border
+                {
+                    Background = UiHelpers.Brush(p.GoodBg),
+                    BorderBrush = UiHelpers.Brush(p.Good),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Child = recStack
+                });
+            }
 
             FrameworkElement ruleInput;
+            Func<PriceMatrixRowDto?> resolveRuleObj;
             Func<long?> resolveRuleId;
             if (_store.PricingMatrixRows.Count > 0)
             {
@@ -872,23 +968,78 @@ public sealed class SettlementWorkbenchView : Grid
                 {
                     Header = "目标单价规则",
                     HorizontalAlignment = HorizontalAlignment.Stretch,
-                    ItemsSource = ruleOptions.Select(r => $"#{r.Id} · {WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} / {r.JobGrade} · 难度 {r.DifficultyClass} · {ApiValueHelpers.FormatYuan(r.UnitPrice)}{(r.Enabled ? "" : "（已停用）")}").ToList(),
+                    ItemsSource = ruleOptions.Select(r => $"#{r.Id} · {WorkspaceStore.MapWorkerTypeLabel(r.WorkerType)} / {r.JobGrade} · 难度 {r.DifficultyClass} · {ApiValueHelpers.FormatYuan(r.UnitPrice)}（生效 {r.EffectiveFrom}）{(r.Enabled ? "" : "（已停用）")}").ToList(),
                     SelectedIndex = 0
                 };
                 ruleInput = ruleCombo;
-                resolveRuleId = () => ruleOptions[Math.Clamp(ruleCombo.SelectedIndex, 0, ruleOptions.Count - 1)].Id;
+                resolveRuleObj = () => ruleOptions[Math.Clamp(ruleCombo.SelectedIndex, 0, ruleOptions.Count - 1)];
+                resolveRuleId = () => resolveRuleObj()?.Id;
             }
             else
             {
                 var ruleIdBox = new TextBox { Header = "目标单价规则 ID", PlaceholderText = "请输入单价规则 ID" };
                 ruleInput = ruleIdBox;
+                resolveRuleObj = () => null;
                 resolveRuleId = () => long.TryParse(ruleIdBox.Text.Trim(), out var rid) && rid > 0 ? rid : null;
             }
 
             var (monthPickerEl, getRepriceMonth) = UiHelpers.CreateMonthPicker(_store.SettleBusinessMonth, p, S(12), header: "业务月份", showStepArrows: false);
+            var initRule = resolveRuleObj();
+            var monthStart = $"{_store.SettleBusinessMonth}-01";
+            var suggestedFrom = initRule != null && !string.IsNullOrWhiteSpace(initRule.EffectiveFrom) && string.CompareOrdinal(initRule.EffectiveFrom.Length >= 10 ? initRule.EffectiveFrom[..10] : initRule.EffectiveFrom, monthStart) > 0
+                ? (initRule.EffectiveFrom.Length >= 10 ? initRule.EffectiveFrom[..10] : initRule.EffectiveFrom)
+                : monthStart;
+
+            var dateGrid = new Grid { ColumnSpacing = 10 };
+            dateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            dateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var fromDatePicker = UiHelpers.CreateDatePicker(suggestedFrom, p, header: "提交起始日（默认联动生效日）", defaultToToday: false);
+            var toDatePicker = UiHelpers.CreateDatePicker("", p, header: "提交截止日（可选，留空至月末）", defaultToToday: false);
+            dateGrid.Children.Add(fromDatePicker);
+            Grid.SetColumn(toDatePicker, 1);
+            dateGrid.Children.Add(toDatePicker);
+
+            // 多选指定人员（留空 = 全部适用人员）
+            var payeeOptions = _store.GetSettlementPayeeOptions();
+            var peopleSection = new StackPanel { Spacing = 6 };
+            peopleSection.Children.Add(new TextBlock
+            {
+                Text = _store.SettleRepriceSelectedPayeeIds.Count == 0
+                    ? "人员范围：全部适用人员（如需限定多人，在下方勾选）"
+                    : $"人员范围：已选 {_store.SettleRepriceSelectedPayeeIds.Count} 人（清空勾选即恢复全部适用人员）",
+                FontSize = S(12),
+                Foreground = UiHelpers.Brush(p.Sub)
+            });
+            if (payeeOptions.Count > 0)
+            {
+                var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                if (_store.SettleRepriceSelectedPayeeIds.Count > 0)
+                {
+                    chips.Children.Add(UiHelpers.QuietButton("清空已选（全部人员）", p, S(11), false, () =>
+                    {
+                        _store.SettleRepriceSelectedPayeeIds.Clear();
+                        Rebuild();
+                    }));
+                }
+                foreach (var (uid, label) in payeeOptions.Take(40))
+                {
+                    var capUid = uid;
+                    var sel = _store.SettleRepriceSelectedPayeeIds.Contains(uid);
+                    chips.Children.Add(UiHelpers.QuietButton(sel ? $"✓ {label}" : label, p, S(11), sel, () =>
+                    {
+                        if (!_store.SettleRepriceSelectedPayeeIds.Add(capUid))
+                            _store.SettleRepriceSelectedPayeeIds.Remove(capUid);
+                        Rebuild();
+                    }));
+                }
+                peopleSection.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = chips });
+            }
+
             var includePricedChk = new CheckBox { Content = "包含已计价记录（重算已有价格）", IsChecked = true };
             form.Children.Add(ruleInput);
             form.Children.Add(monthPickerEl);
+            form.Children.Add(dateGrid);
+            form.Children.Add(peopleSection);
             form.Children.Add(includePricedChk);
 
             var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -900,10 +1051,20 @@ public sealed class SettlementWorkbenchView : Grid
                     _store.ShowToast("请选择或输入有效的单价规则", "warn");
                     return;
                 }
+                var fromStr = UiHelpers.ReadDateString(fromDatePicker, "");
+                var toStr = UiHelpers.ReadDateString(toDatePicker, "");
+                if (!string.IsNullOrWhiteSpace(fromStr) && !string.IsNullOrWhiteSpace(toStr) && string.CompareOrdinal(fromStr, toStr) > 0)
+                {
+                    _store.ShowToast("开始日期不能晚于结束日期", "warn");
+                    return;
+                }
                 _ = _store.RunBatchRepricePreviewAsync(new BatchRepriceScopeDto
                 {
                     RuleId = rid.Value,
                     BusinessMonth = getRepriceMonth(),
+                    PayeeUserIds = _store.SettleRepriceSelectedPayeeIds.Count > 0 ? _store.SettleRepriceSelectedPayeeIds.ToList() : null,
+                    SubmittedFrom = string.IsNullOrWhiteSpace(fromStr) ? null : fromStr,
+                    SubmittedTo = string.IsNullOrWhiteSpace(toStr) ? null : toStr,
                     IncludePriced = includePricedChk.IsChecked == true
                 });
             }));
@@ -952,6 +1113,7 @@ public sealed class SettlementWorkbenchView : Grid
         searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var qBox = new TextBox { PlaceholderText = "搜索姓名、人员编号或职级...", Text = _store.SettleProfilesQuery };
         qBox.KeyDown += (_, e) =>
@@ -962,20 +1124,35 @@ public sealed class SettlementWorkbenchView : Grid
         var qBtn = UiHelpers.QuietButton("搜索人员", p, S(12), false, () => { _store.SettleProfilesQuery = qBox.Text.Trim(); _ = _store.RefreshActiveSettlementTabAsync(force: true); });
         Grid.SetColumn(qBtn, 1);
         searchBar.Children.Add(qBtn);
-        var traceExpBtn = UiHelpers.PrimaryButton("导出删除溯源 (.xlsx)", p, S(12), () => _ = ExportDeletionTraceAsync());
-        Grid.SetColumn(traceExpBtn, 2);
+
+        // 对齐 8d15f407：待定级列表默认排除已停用账号，允许按需切换查看
+        var hideDisBtn = UiHelpers.QuietButton(
+            _store.SettleProfilesHideDisabled ? "已隐藏停用账号" : "显示含停用账号",
+            p,
+            S(12),
+            _store.SettleProfilesHideDisabled,
+            () => { _store.SettleProfilesHideDisabled = !_store.SettleProfilesHideDisabled; Rebuild(); });
+        Grid.SetColumn(hideDisBtn, 2);
+        searchBar.Children.Add(hideDisBtn);
+
+        var traceExpBtn = UiHelpers.PrimaryButton("全量导出删除溯源 (.xlsx)", p, S(12), () => _ = ExportDeletionTraceAsync());
+        Grid.SetColumn(traceExpBtn, 3);
         searchBar.Children.Add(traceExpBtn);
         root.Children.Add(searchBar);
 
         // 人员定级表
+        var visibleProfiles = _store.SettleProfilesHideDisabled
+            ? _store.WorkbenchProfiles.Where(x => !x.AccessDisabled).ToList()
+            : _store.WorkbenchProfiles;
         var table = new StackPanel();
         table.Children.Add(MakeTableHeader([("姓名 / 编号", 1.5, false), ("工种 / 职级", 1.1, false), ("收款信息", 0.9, false), ("客户端结算可见", 1.1, false), ("操作", 1.5, false)], p));
-        for (var i = 0; i < _store.WorkbenchProfiles.Count; i++)
+        for (var i = 0; i < visibleProfiles.Count; i++)
         {
-            var prof = _store.WorkbenchProfiles[i];
+            var prof = visibleProfiles[i];
             var cap = prof;
             var row = MakeRow([1.5, 1.1, 0.9, 1.1, 1.5]);
-            row.Children.Add(Cell($"{prof.RealName} ({prof.PersonnelNo ?? $"UID {prof.UserId}"})", p.Fg, bold: true));
+            var nameTag = prof.AccessDisabled ? $"{prof.RealName} [已停用]" : $"{prof.RealName} ({prof.PersonnelNo ?? $"UID {prof.UserId}"})";
+            row.Children.Add(Cell(nameTag, prof.AccessDisabled ? p.Muted : p.Fg, bold: !prof.AccessDisabled));
             AddCell(row, 1, $"{WorkspaceStore.MapWorkerTypeLabel(prof.WorkerType)} · {prof.JobGrade}", p.Sub);
             AddPill(row, 2, prof.PiiCompleted ? "已完善" : "待完善", p);
             var vis = prof.SettlementVisible != false;
@@ -1001,26 +1178,83 @@ public sealed class SettlementWorkbenchView : Grid
             }));
             Grid.SetColumn(ops, 4);
             row.Children.Add(ops);
-            table.Children.Add(WrapRow(row, i < _store.WorkbenchProfiles.Count - 1, p));
+            table.Children.Add(WrapRow(row, i < visibleProfiles.Count - 1, p));
         }
         root.Children.Add(UiHelpers.Card(table, p, new Thickness(0)));
 
-        // 审计日志与删除溯源
-        root.Children.Add(new TextBlock { Text = "近期操作审计与删除溯源日志", FontSize = S(14), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
-        var evTable = new StackPanel();
-        evTable.Children.Add(MakeTableHeader([("时间", 1.2, false), ("操作人", 0.9, false), ("事件类型", 1.2, false), ("原因 / 删除溯源", 2.2, false)], p));
-        for (var i = 0; i < _store.WorkbenchAuditEvents.Count; i++)
+        // 对齐 c23af60c：审计日志与删除溯源专项视图筛选（全部 / 仅删除溯源 + 按日期筛选）
+        var evBar = new Grid { ColumnSpacing = 8 };
+        evBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        evBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        evBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        evBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        evBar.Children.Add(new TextBlock
         {
-            var ev = _store.WorkbenchAuditEvents[i];
-            var row = MakeRow([1.2, 0.9, 1.2, 2.2]);
-            row.Children.Add(Cell(FormatAuditTime(ev.CreatedAt), p.Muted, mono: true));
-            AddCell(row, 1, ev.ActorDisplayName ?? ev.ActorUsername ?? "-", p.Fg);
-            AddCell(row, 2, MapAuditEventType(ev.EventType), p.Sub);
-            var trace = ev.DeletionTrace != null
-                ? $"[删溯] {ev.DeletionTrace.SubmissionNo} {ev.DeletionTrace.Filename} ({ev.DeletionTrace.BusinessMonth}) · {ev.Reason}"
-                : ev.Reason;
-            AddCell(row, 3, trace, p.Fg);
-            evTable.Children.Add(WrapRow(row, i < _store.WorkbenchAuditEvents.Count - 1, p));
+            Text = _store.SettleEventsViewMode == "deletions" ? "删除与作废审计溯源（服务端专项视图）" : "近期全部操作审计日志",
+            FontSize = S(14),
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiHelpers.Brush(p.Fg),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        var modeSwitch = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        modeSwitch.Children.Add(UiHelpers.QuietButton("仅删除溯源", p, S(11.5), _store.SettleEventsViewMode == "deletions", () =>
+        {
+            _store.SettleEventsViewMode = "deletions";
+            _ = _store.RefreshActiveSettlementTabAsync(force: true);
+        }));
+        modeSwitch.Children.Add(UiHelpers.QuietButton("全部日志", p, S(11.5), _store.SettleEventsViewMode == "all", () =>
+        {
+            _store.SettleEventsViewMode = "all";
+            _ = _store.RefreshActiveSettlementTabAsync(force: true);
+        }));
+        Grid.SetColumn(modeSwitch, 1);
+        evBar.Children.Add(modeSwitch);
+
+        var evDatePicker = UiHelpers.CreateDatePicker(_store.SettleEventsDateFilter, p, placeholder: "按日志日期筛选", defaultToToday: false);
+        evDatePicker.Width = 148;
+        Grid.SetColumn(evDatePicker, 2);
+        evBar.Children.Add(evDatePicker);
+
+        var evDateBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        evDateBtns.Children.Add(UiHelpers.QuietButton("按日筛选", p, S(11.5), false, () =>
+        {
+            _store.SettleEventsDateFilter = UiHelpers.ReadDateString(evDatePicker, "");
+            _ = _store.RefreshActiveSettlementTabAsync(force: true);
+        }));
+        if (!string.IsNullOrWhiteSpace(_store.SettleEventsDateFilter))
+        {
+            evDateBtns.Children.Add(UiHelpers.QuietButton("清除日期", p, S(11.5), false, () =>
+            {
+                _store.SettleEventsDateFilter = "";
+                _ = _store.RefreshActiveSettlementTabAsync(force: true);
+            }));
+        }
+        Grid.SetColumn(evDateBtns, 3);
+        evBar.Children.Add(evDateBtns);
+        root.Children.Add(evBar);
+
+        var evTable = new StackPanel();
+        evTable.Children.Add(MakeTableHeader([("时间", 1.2, false), ("操作人", 0.9, false), ("事件类型", 1.1, false), ("原因 / 删除溯源", 2.3, false)], p));
+        if (_store.WorkbenchAuditEvents.Count == 0)
+        {
+            evTable.Children.Add(EmptyHint("当前筛选条件下暂无审计记录。", p));
+        }
+        else
+        {
+            for (var i = 0; i < _store.WorkbenchAuditEvents.Count; i++)
+            {
+                var ev = _store.WorkbenchAuditEvents[i];
+                var row = MakeRow([1.2, 0.9, 1.1, 2.3]);
+                row.Children.Add(Cell(FormatAuditTime(ev.CreatedAt), p.Muted, mono: true));
+                AddCell(row, 1, ev.ActorDisplayName ?? ev.ActorUsername ?? "-", p.Fg);
+                AddCell(row, 2, MapAuditEventType(ev.EventType), p.Sub);
+                var trace = ev.DeletionTrace != null
+                    ? $"[删溯] {ev.DeletionTrace.SubmissionNo} · {ev.DeletionTrace.Filename ?? $"作品#{ev.DeletionTrace.WorkId}"} ({ev.DeletionTrace.BusinessMonth}) · {ev.Reason}"
+                    : ev.Reason;
+                AddCell(row, 3, trace, p.Fg);
+                evTable.Children.Add(WrapRow(row, i < _store.WorkbenchAuditEvents.Count - 1, p));
+            }
         }
         root.Children.Add(UiHelpers.Card(evTable, p, new Thickness(0)));
     }
@@ -1051,11 +1285,11 @@ public sealed class SettlementWorkbenchView : Grid
         {
             var sheet = new SheetSpec(
                 "批次工资单",
-                ["人员编号", "UID", "姓名", "工种", "类型", "件数", "页数", "毛额", "出错数", "理论扣款", "实际扣款", "福利", "补录", "调整", "实发净额"],
+                ["人员编号", "UID", "姓名", "工种", "类型", "件数", "页数", "计件毛额", "出错数", "理论扣款", "实际扣款", "福利", "补录", "调整", "实发净额"],
                 rows.Select(r => (IReadOnlyList<string>)
                 [
                     r.PersonnelNo ?? "", r.PayeeUserId.ToString(), r.PayeeName ?? "", WorkspaceStore.MapWorkerTypeLabel(r.WorkerType),
-                    MapPayrollRowType(r.RowType), r.ItemCount.ToString(), r.PageCount.ToString(), r.GrossAmount.ToString("F2"), r.ErrorCount.ToString(),
+                    MapPayrollRowType(r.RowType), r.ItemCount.ToString(), r.PageCount.ToString(), r.PieceworkGross.ToString("F2"), r.ErrorCount.ToString(),
                     r.DeductionAmount.ToString("F2"), (r.QualityActualDeductionAmount ?? r.DeductionAmount).ToString("F2"),
                     r.WelfareAmount.ToString("F2"), r.SupplementAmount.ToString("F2"), r.AdjustmentAmount.ToString("F2"),
                     (r.ActualNetAmount ?? r.NetAmount).ToString("F2")
@@ -1082,7 +1316,7 @@ public sealed class SettlementWorkbenchView : Grid
                 [
                     r.PersonnelNo, r.CreatorName, WorkspaceStore.MapWorkerTypeLabel(r.WorkerType), r.JobGrade, MapPayrollRowType(r.RowType),
                     r.OrderCount.ToString(), r.ItemCount.ToString(), r.PageCount.ToString(), r.MonthlyCoefficient.ToString("F2"),
-                    $"{r.MonthlyContributionRate * 100:F2}%", $"{r.MonthlyErrorRate * 100:F2}%", r.GrossAmount.ToString("F2"),
+                    $"{r.MonthlyContributionRate * 100:F2}%", $"{r.MonthlyErrorRate * 100:F2}%", r.PieceworkGross.ToString("F2"),
                     r.QualityActualDeductionAmount.ToString("F2"), r.WelfareAmount.ToString("F2"), r.AdjustmentAmount.ToString("F2"),
                     (r.ActualNetAmount != 0 || r.QualityActualDeductionAmount != 0 ? r.ActualNetAmount : r.NetAmount).ToString("F2")
                 ]).ToList());
@@ -1113,17 +1347,73 @@ public sealed class SettlementWorkbenchView : Grid
         await Task.CompletedTask;
     }
 
+    private async Task ExportSupplementsXlsxAsync()
+    {
+        try
+        {
+            _store.ShowToast("正在拉取当前筛选条件的全部补录记录...", "info");
+            var all = new List<SettlementSupplementDto>();
+            for (var page = 1; page <= 50; page++)
+            {
+                var res = await _store.Api.WorkbenchSettlement.ListSupplementsAsync(
+                    businessMonth: _store.SettleBusinessMonth,
+                    page: page,
+                    pageSize: 100,
+                    difficultyClass: string.IsNullOrWhiteSpace(_store.SettleSuppDifficultyFilter) ? null : _store.SettleSuppDifficultyFilter.Trim(),
+                    orderNo: string.IsNullOrWhiteSpace(_store.SettleSuppOrderQuery) ? null : _store.SettleSuppOrderQuery.Trim(),
+                    status: string.IsNullOrWhiteSpace(_store.SettleSuppStatusFilter) ? null : _store.SettleSuppStatusFilter.Trim(),
+                    supplementDateFrom: string.IsNullOrWhiteSpace(_store.SettleSuppDateFrom) ? null : _store.SettleSuppDateFrom.Trim(),
+                    supplementDateTo: string.IsNullOrWhiteSpace(_store.SettleSuppDateTo) ? null : _store.SettleSuppDateTo.Trim(),
+                    sortBy: "supplement_date",
+                    sortDir: "desc");
+                if (res.Data.Count == 0) break;
+                all.AddRange(res.Data);
+                if (res.Data.Count < 100) break;
+            }
+            if (all.Count == 0)
+            {
+                _store.ShowToast("当前筛选条件下没有可导出的补录记录", "info");
+                return;
+            }
+
+            var sheet = new SheetSpec(
+                "补录记录",
+                ["结算月", "补录人员编号", "补录人员", "文件/作品名称", "关联文件", "补录日期", "分类", "张数", "状态", "金额（元）"],
+                all.Select(r => (IReadOnlyList<string>)
+                [
+                    r.BusinessMonth,
+                    r.PayeeUserId.ToString(),
+                    _store.ResolveSettlementPayeeName(r.PayeeUserId),
+                    r.OrderNo,
+                    string.Join("、", (r.Files ?? []).Select(f => f.BestName).Where(s => !string.IsNullOrWhiteSpace(s))),
+                    r.SupplementDate ?? "",
+                    r.DifficultyClass,
+                    r.PageCount.ToString(),
+                    MapSupplementStatus(r.Status),
+                    r.GrossAmount.ToString("F2")
+                ]).ToList());
+            var bytes = SpreadsheetExportHelper.BuildXlsx([sheet]);
+            var path = SaveToDownloads($"补录记录_{_store.SettleBusinessMonth}_{DateTime.Now:HHmmss}.xlsx", bytes);
+            _store.ShowToast($"已导出补录记录（{all.Count} 条）：{path}", "checkmark");
+            WorkspaceStore.OpenLocalPathInExplorer(path);
+        }
+        catch (Exception ex) { _store.ShowToast($"导出补录记录失败：{ex.Message}", "warn"); }
+    }
+
     private async Task ExportErrorImportTemplateAsync()
     {
         try
         {
+            // 对齐服务端 3851f30b / d2bb38ed 最新 12 列质检出错标准模板（严格匹配后端解析表头名，前 4 列必填）
             var sheet = new SheetSpec(
-                "出错记录导入模板",
-                ["姓名", "发生日期", "难度等级", "出错次数", "问题描述", "单号", "文件名"],
-                [["张三", $"{_store.SettleBusinessMonth}-15", "A", "1", "尺寸核对偏差", "ORD20261201", "示例.psd"]]);
+                "出错记录导入表",
+                ["日期", "出错人", "出错分类", "出错张数", "问题描述", "抽查/售后", "处理方法", "登记人", "备注", "工资条类型", "文件名", "线上订单号"],
+                [
+                    [$"{_store.SettleBusinessMonth}-01", "张三", "C类", "1", "年龄做错了", "抽查", "重修", "李四", "★ 前四列(日期/出错人/出错分类/出错张数)必填，填线上订单号或完整文件名自动归类", "", "示例作品.psd", ""]
+                ]);
             var bytes = SpreadsheetExportHelper.BuildXlsx([sheet]);
             var path = SaveToDownloads($"出错记录标准模板_{_store.SettleBusinessMonth}.xlsx", bytes);
-            _store.ShowToast($"已生成出错记录模板：{path}", "checkmark");
+            _store.ShowToast($"已生成 12 列新版出错记录模板（前4列必填）：{path}", "checkmark");
             WorkspaceStore.OpenLocalPathInExplorer(path);
         }
         catch (Exception ex) { _store.ShowToast($"生成模板失败：{ex.Message}", "warn"); }
@@ -1134,23 +1424,61 @@ public sealed class SettlementWorkbenchView : Grid
     {
         try
         {
-            var traces = _store.WorkbenchAuditEvents.Where(e => e.DeletionTrace != null || e.EventType.Contains("delete", StringComparison.OrdinalIgnoreCase) || e.EventType.Contains("void", StringComparison.OrdinalIgnoreCase)).ToList();
-            var sheet = new SheetSpec(
-                "删除溯源记录",
-                ["事件ID", "时间", "操作人", "事件类型", "提交单号", "月份", "难度", "单号", "文件名", "相对路径", "原因"],
-                traces.Select(e => (IReadOnlyList<string>)
-                [
-                    e.Id.ToString(), e.CreatedAt, e.ActorDisplayName ?? e.ActorUsername ?? "", e.EventType,
-                    e.DeletionTrace?.SubmissionNo ?? "", e.DeletionTrace?.BusinessMonth ?? "", e.DeletionTrace?.DifficultyClass ?? "",
-                    e.DeletionTrace?.OrderNo ?? "", e.DeletionTrace?.Filename ?? "", e.DeletionTrace?.RelativePath ?? "", e.Reason
-                ]).ToList());
-            var bytes = SpreadsheetExportHelper.BuildXlsx([sheet]);
-            var path = SaveToDownloads($"删除溯源审计_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx", bytes);
-            _store.ShowToast($"已导出删除溯源（{traces.Count} 条）：{path}", "checkmark");
+            _store.ShowToast("正在按游标全量拉取删除与作废审计溯源...", "info");
+            var traces = await _store.Api.WorkbenchAdmin.ListAllDeletionTracesAsync(
+                date: string.IsNullOrWhiteSpace(_store.SettleEventsDateFilter) ? null : _store.SettleEventsDateFilter.Trim());
+            if (traces.Count == 0)
+            {
+                _store.ShowToast("当前筛选条件下暂无删除溯源记录", "info");
+                return;
+            }
+
+            // 对齐服务端 c23af60c deletionTraces.ts：双 Sheet（作废作品 + 删除文件）
+            var workRows = new List<IReadOnlyList<string>>();
+            var fileRows = new List<IReadOnlyList<string>>();
+            foreach (var e in traces)
+            {
+                var t = e.DeletionTrace;
+                var actor = e.ActorDisplayName ?? e.ActorUsername ?? (e.ActorUserId.HasValue ? $"人员#{e.ActorUserId}" : "系统");
+                var timeStr = FormatAuditTime(e.CreatedAt);
+                if (string.Equals(e.EventType, "file.deleted", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(e.EventType, "file.delete", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(e.EventType, "drive.delete", StringComparison.OrdinalIgnoreCase))
+                {
+                    fileRows.Add([
+                        e.Id.ToString(), timeStr, actor, e.ActorUserId?.ToString() ?? "",
+                        t?.WorkId?.ToString() ?? "", t?.OrderNo ?? "", e.Reason, t?.SubmissionNo ?? "",
+                        t?.DifficultyClass ?? "", t?.BusinessMonth ?? "",
+                        e.EntityId?.ToString() ?? "", t?.Filename ?? "", t?.RelativePath ?? "", t?.Directory ?? ""
+                    ]);
+                }
+                else
+                {
+                    workRows.Add([
+                        e.Id.ToString(), timeStr, actor, e.ActorUserId?.ToString() ?? "",
+                        t?.WorkId?.ToString() ?? "", t?.OrderNo ?? "", e.Reason, t?.SubmissionNo ?? "",
+                        t?.DifficultyClass ?? "", t?.BusinessMonth ?? "",
+                        FormatAuditTime(t?.VoidedAt)
+                    ]);
+                }
+            }
+
+            var worksSheet = new SheetSpec(
+                "作废作品",
+                ["审计事件编号", "日志时间", "操作者", "操作者编号", "作品编号", "系统订单号", "原因", "提交编号", "难度分类", "账期", "作废快照时间"],
+                workRows);
+            var filesSheet = new SheetSpec(
+                "删除文件",
+                ["审计事件编号", "日志时间", "操作者", "操作者编号", "作品编号", "系统订单号", "原因", "提交编号", "难度分类", "账期", "文件编号", "原始文件名", "原始相对路径", "上传目录"],
+                fileRows);
+
+            var bytes = SpreadsheetExportHelper.BuildXlsx([worksSheet, filesSheet]);
+            var dateTag = string.IsNullOrWhiteSpace(_store.SettleEventsDateFilter) ? "全部日期" : _store.SettleEventsDateFilter;
+            var path = SaveToDownloads($"工作台删除痕迹_{dateTag}_{DateTime.Now:HHmmss}.xlsx", bytes);
+            _store.ShowToast($"已全量导出删除溯源（作废作品 {workRows.Count} 条 / 删除文件 {fileRows.Count} 条）：{path}", "checkmark");
             WorkspaceStore.OpenLocalPathInExplorer(path);
         }
         catch (Exception ex) { _store.ShowToast($"导出删除溯源失败：{ex.Message}", "warn"); }
-        await Task.CompletedTask;
     }
 
     private static string SaveToDownloads(string fileName, byte[] bytes)
@@ -1253,8 +1581,8 @@ public sealed class SettlementWorkbenchView : Grid
 
     private static string MapAuditEventType(string? eventType) => (eventType ?? "").Trim().ToLowerInvariant() switch
     {
-        "file.delete" or "drive.delete" => "删除文件",
-        "submission.void" => "作废提交单",
+        "file.deleted" or "file.delete" or "drive.delete" => "删除文件",
+        "item.voided" or "submission.void" => "作废作品/提交单",
         "batch.confirm" => "确认结算批次",
         "batch.cancel" => "取消结算批次",
         "batch.reverse_confirm" => "撤销批次确认",

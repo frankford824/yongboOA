@@ -318,6 +318,9 @@ public sealed class BatchFileFailureDto
 public sealed class BatchFileMutationResultDto
 {
     [JsonPropertyName("deleted")] public List<long>? Deleted { get; set; }
+    [JsonPropertyName("moved")] public List<long>? Moved { get; set; }
+    [JsonPropertyName("repriced_count")] public int? RepricedCount { get; set; }
+    [JsonPropertyName("message")] public string? Message { get; set; }
     [JsonPropertyName("failures")] public List<BatchFileFailureDto>? Failures { get; set; }
 }
 
@@ -632,6 +635,11 @@ public sealed class SettlementPayrollRowDto
     [JsonPropertyName("net_amount"), JsonConverter(typeof(SafeDecimalConverter))] public decimal NetAmount { get; set; }
     [JsonPropertyName("actual_net_amount"), JsonConverter(typeof(SafeNullableDecimalConverter))] public decimal? ActualNetAmount { get; set; }
     [JsonPropertyName("difficulty_piece_counts")] public Dictionary<string, int>? DifficultyPieceCounts { get; set; }
+
+    /// <summary>对齐服务端 458fff09 / cf80b090 口径：常规毛额与补录毛额分字段存储，单行计件毛额为二者之和。</summary>
+    [JsonIgnore]
+    public decimal PieceworkGross => (Math.Round(GrossAmount * 100m, MidpointRounding.AwayFromZero)
+        + Math.Round(SupplementAmount * 100m, MidpointRounding.AwayFromZero)) / 100m;
 }
 
 public sealed class SettlementPreviewDto
@@ -759,6 +767,16 @@ public sealed class SupplementPermissionDto
     [JsonPropertyName("granted_at")] public string? GrantedAt { get; set; }
 }
 
+public sealed class SettlementSupplementFileDto
+{
+    [JsonPropertyName("id")] public long Id { get; set; }
+    [JsonPropertyName("display_name")] public string? DisplayName { get; set; }
+    [JsonPropertyName("original_filename")] public string? OriginalFilename { get; set; }
+
+    [JsonIgnore]
+    public string BestName => !string.IsNullOrWhiteSpace(DisplayName) ? DisplayName! : (OriginalFilename ?? "");
+}
+
 public sealed class SettlementSupplementDto
 {
     [JsonPropertyName("id")] public long Id { get; set; }
@@ -773,6 +791,7 @@ public sealed class SettlementSupplementDto
     [JsonPropertyName("finalized")] public bool Finalized { get; set; }
     [JsonPropertyName("page_count")] public int PageCount { get; set; }
     [JsonPropertyName("gross_amount"), JsonConverter(typeof(SafeDecimalConverter))] public decimal GrossAmount { get; set; }
+    [JsonPropertyName("files")] public List<SettlementSupplementFileDto>? Files { get; set; }
 }
 
 public sealed class SettlementSupplementImportResultDto
@@ -827,6 +846,11 @@ public sealed class SettlementReportRowDto
     [JsonPropertyName("monthly_error_rate"), JsonConverter(typeof(SafeDecimalConverter))] public decimal MonthlyErrorRate { get; set; }
     [JsonPropertyName("error_rate"), JsonConverter(typeof(SafeDecimalConverter))] public decimal ErrorRate { get; set; }
     [JsonPropertyName("difficulty_metrics")] public List<SettlementReportDifficultyMetricDto> DifficultyMetrics { get; set; } = [];
+
+    /// <summary>对齐服务端 458fff09 / cf80b090 口径：常规毛额与补录毛额之和。</summary>
+    [JsonIgnore]
+    public decimal PieceworkGross => (Math.Round(GrossAmount * 100m, MidpointRounding.AwayFromZero)
+        + Math.Round(SupplementAmount * 100m, MidpointRounding.AwayFromZero)) / 100m;
 }
 
 public sealed class SettlementReportDto
@@ -916,6 +940,7 @@ public sealed class BatchRepriceScopeDto
     [JsonPropertyName("rule_id")] public long RuleId { get; set; }
     [JsonPropertyName("business_month")] public string BusinessMonth { get; set; } = "";
     [JsonPropertyName("payee_user_id")] public long? PayeeUserId { get; set; }
+    [JsonPropertyName("payee_user_ids")] public List<long>? PayeeUserIds { get; set; }
     [JsonPropertyName("submitted_from")] public string? SubmittedFrom { get; set; }
     [JsonPropertyName("submitted_to")] public string? SubmittedTo { get; set; }
     [JsonPropertyName("include_priced")] public bool IncludePriced { get; set; }

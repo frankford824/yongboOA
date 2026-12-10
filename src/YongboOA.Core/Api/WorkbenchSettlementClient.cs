@@ -339,12 +339,26 @@ public sealed class WorkbenchSettlementClient
         long? payeeUserId = null,
         int page = 1,
         int pageSize = 50,
+        string? difficultyClass = null,
+        string? orderNo = null,
+        string? status = null,
+        string? supplementDateFrom = null,
+        string? supplementDateTo = null,
+        string? sortBy = null,
+        string? sortDir = null,
         CancellationToken ct = default)
     {
         var url = YongboHttpTransport.BuildQuery(
             "/v1/asset-workbench/settlement/supplements",
             ("business_month", businessMonth),
             ("payee_user_id", payeeUserId?.ToString()),
+            ("difficulty_class", difficultyClass),
+            ("order_no", orderNo),
+            ("status", status),
+            ("supplement_date_from", supplementDateFrom),
+            ("supplement_date_to", supplementDateTo),
+            ("sort_by", sortBy),
+            ("sort_dir", sortDir),
             ("page", page.ToString()),
             ("page_size", pageSize.ToString()));
         return await _transport.SendJsonAsync<ApiPagedEnvelope<SettlementSupplementDto>>(

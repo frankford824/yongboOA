@@ -210,18 +210,34 @@ public static class AssetWorkbenchDialogs
         var reasonBox = new TextBox { PlaceholderText = "移动原因（可选）" };
         var body = new StackPanel { Spacing = 10 };
         body.Children.Add(new TextBlock { Text = $"将已选中的 {fileIds.Count} 个文件移动至目标目录：", Foreground = UiHelpers.Brush(p.Sub) });
+        body.Children.Add(new TextBlock
+        {
+            Text = "说明：支持员工移动本人未结算作品或管理员批量调整分类；移动到新难度目录后，系统将自动按新分类重算计件单价。",
+            FontSize = 11.5,
+            Foreground = UiHelpers.Brush(p.Muted),
+            TextWrapping = TextWrapping.Wrap
+        });
         body.Children.Add(dirCombo);
         body.Children.Add(reasonBox);
 
-        var dlg = YongboDialog.Create(p, xamlRoot, "批量移动文件", body, DialogSize.Compact, primaryText: "确认移动", closeText: "取消", icon: "folder");
+        var dlg = YongboDialog.Create(p, xamlRoot, "移动文件与分类", body, DialogSize.Compact, primaryText: "确认移动", closeText: "取消", icon: "folder");
         if (await YongboDialog.ShowAsync(dlg) != ContentDialogResult.Primary) return;
 
         var targetDir = store.UploadDirectories[Math.Clamp(dirCombo.SelectedIndex, 0, store.UploadDirectories.Count - 1)];
         try
         {
-            await store.Api.Workbench.BatchMoveFilesAsync(fileIds, targetDir.Id, reasonBox.Text.Trim());
+            var res = await store.Api.Workbench.BatchMoveFilesAsync(fileIds, targetDir.Id, reasonBox.Text.Trim());
             store.ClearDriveSelection();
-            store.ShowToast($"已移动 {fileIds.Count} 个文件到「{targetDir.Name}」", "checkmark");
+            var failCount = res.Failures?.Count ?? 0;
+            if (failCount > 0)
+            {
+                var firstErr = res.Failures![0].Reason;
+                store.ShowToast($"移动完成：成功 {Math.Max(0, fileIds.Count - failCount)} 个，跳过/失败 {failCount} 个（{firstErr}）", "warn");
+            }
+            else
+            {
+                store.ShowToast($"已将 {fileIds.Count} 个文件移动至「{targetDir.Name} ({targetDir.DifficultyClass})」，符合条件的作品已同步重算单价", "checkmark");
+            }
             _ = store.RefreshActiveAssetsTabAsync(force: true);
         }
         catch (Exception ex)

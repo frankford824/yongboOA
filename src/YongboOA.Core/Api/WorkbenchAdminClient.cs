@@ -177,23 +177,62 @@ public sealed class WorkbenchAdminClient
         return resp.Data;
     }
 
-    // ---- 审计事件与删除溯源 ----
+    // ---- 审计事件与删除溯源（对齐服务端 c23af60c：支持 view=deletions / date / actor_user_id / before_id 游标全量拉取） ----
 
     public async Task<ApiPagedEnvelope<WorkbenchEventDto>> ListEventsAsync(
         string? eventType = null,
         string? entityType = null,
         int page = 1,
         int pageSize = 50,
+        string? view = null,
+        string? date = null,
+        long? actorUserId = null,
+        long? beforeId = null,
         CancellationToken ct = default)
     {
         var url = YongboHttpTransport.BuildQuery(
             "/v1/asset-workbench/events",
+            ("view", view),
+            ("date", date),
+            ("actor_user_id", actorUserId?.ToString()),
+            ("before_id", beforeId?.ToString()),
             ("event_type", eventType),
             ("entity_type", entityType),
             ("page", page.ToString()),
             ("page_size", pageSize.ToString()));
         return await _transport.SendJsonAsync<ApiPagedEnvelope<WorkbenchEventDto>>(
             HttpMethod.Get, url, "/v1/asset-workbench/events", cancellationToken: ct).ConfigureAwait(false);
+    }
+
+    public async Task<List<WorkbenchEventDto>> ListAllDeletionTracesAsync(
+        string? date = null,
+        long? actorUserId = null,
+        int maxRows = 5000,
+        CancellationToken ct = default)
+    {
+        var result = new List<WorkbenchEventDto>();
+        long? beforeId = null;
+        while (result.Count < maxRows)
+        {
+            var batch = await ListEventsAsync(
+                page: 1,
+                pageSize: 100,
+                view: "deletions",
+                date: string.IsNullOrWhiteSpace(date) ? null : date.Trim(),
+                actorUserId: actorUserId,
+                beforeId: beforeId,
+                ct: ct).ConfigureAwait(false);
+            if (batch.Data.Count == 0) break;
+            foreach (var ev in batch.Data)
+            {
+                if (beforeId.HasValue && ev.Id >= beforeId.Value) break;
+                result.Add(ev);
+                beforeId = ev.Id;
+                if (result.Count >= maxRows) break;
+            }
+            if (batch.Data.Count < 100) break;
+        }
+        return result;
     }
 
     // ---- 工作台通知（汇入统一通知中心） ----

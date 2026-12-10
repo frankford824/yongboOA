@@ -24,9 +24,29 @@ public sealed partial class WorkspaceStore
     public long? AssetsBrowseDirectoryId { get; private set; }
     public bool AssetsBrowseUnassigned { get; private set; }
     public string AssetsLedgerMonth { get; set; } = DriveUploadPlanner.CurrentBusinessMonth();
+    public HashSet<long> AssetsLedgerDirIds { get; } = [];
+    public string AssetsLedgerWorkerType { get; set; } = ""; // "" | fulltime | parttime
+    public string AssetsLedgerOperationSource { get; set; } = ""; // "" | normal_upload | supplement
+    public string AssetsLedgerSupplementDate { get; set; } = "";
+    public string AssetsLedgerCreatedDate { get; set; } = "";
+    public List<string> AssetsLedgerUploadDays { get; private set; } = [];
     public string AssetsUploadDifficultyClass { get; set; } = "";
     public string AssetsUploadOrderNo { get; set; } = "";
     public string AssetsUploadNotes { get; set; } = "";
+
+    // ---- 跨目录批量作品文件夹暂存区（对齐 40def955 / 367494a2 / 70ac94b2） ----
+    public sealed class StagedWorkFolder
+    {
+        public string Id { get; init; } = Guid.NewGuid().ToString("N");
+        public string FolderName { get; init; } = "";
+        public string LocalPath { get; init; } = "";
+        public long? UploadDirectoryId { get; set; }
+        public string DifficultyClass { get; set; } = "";
+        public List<LocalUploadCandidate> Candidates { get; init; } = [];
+        public long TotalBytes => Candidates.Sum(c => c.SizeBytes);
+    }
+
+    public List<StagedWorkFolder> StagedWorkFolders { get; } = [];
 
     // ---- 实时数据集合 ----
     public List<TaskAssetGroupDto> AssetSkuGroups { get; private set; } = [];
@@ -811,21 +831,42 @@ public sealed partial class WorkspaceStore
                     SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(ModuleAccessState.Restricted, "当前账号无权查看上传台账"));
                     return;
                 }
+                var dirIdsList = AssetsLedgerDirIds.Count > 0 ? AssetsLedgerDirIds.ToList() : null;
+                var workerType = string.IsNullOrWhiteSpace(AssetsLedgerWorkerType) ? null : AssetsLedgerWorkerType.Trim();
+                var opSource = string.IsNullOrWhiteSpace(AssetsLedgerOperationSource) ? null : AssetsLedgerOperationSource.Trim();
+                var suppDate = string.IsNullOrWhiteSpace(AssetsLedgerSupplementDate) ? null : AssetsLedgerSupplementDate.Trim();
+                var createdDay = string.IsNullOrWhiteSpace(AssetsLedgerCreatedDate) ? null : AssetsLedgerCreatedDate.Trim();
+
                 var subTask = SafeCallAsync(() => Api.Workbench.ListSubmissionsAsync(
                     businessMonth: string.IsNullOrWhiteSpace(AssetsLedgerMonth) ? null : AssetsLedgerMonth,
                     page: 1,
                     pageSize: 40));
                 var filesTask = SafeCallAsync(() => Api.Workbench.ListDriveFilesFullAsync(
-                    dirId: AssetsBrowseDirectoryId,
+                    dirId: dirIdsList == null ? AssetsBrowseDirectoryId : null,
                     q: string.IsNullOrWhiteSpace(AssetsSearchQuery) ? null : AssetsSearchQuery.Trim(),
+                    workerType: workerType,
+                    operationSource: opSource,
+                    createdFrom: createdDay,
+                    createdTo: createdDay,
                     page: 1,
-                    pageSize: 50));
-                await Task.WhenAll(subTask, filesTask).ConfigureAwait(false);
+                    pageSize: 60,
+                    dirIds: dirIdsList,
+                    supplementDate: suppDate));
+                var daysTask = SafeCallAsync(() => Api.Workbench.ListDriveUploadDaysAsync(
+                    month: string.IsNullOrWhiteSpace(AssetsLedgerMonth) ? DriveUploadPlanner.CurrentBusinessMonth() : AssetsLedgerMonth,
+                    dirId: dirIdsList == null ? AssetsBrowseDirectoryId : null,
+                    dirIds: dirIdsList,
+                    workerType: workerType,
+                    supplementDate: suppDate,
+                    operationSource: opSource,
+                    q: string.IsNullOrWhiteSpace(AssetsSearchQuery) ? null : AssetsSearchQuery.Trim()));
+                await Task.WhenAll(subTask, filesTask, daysTask).ConfigureAwait(false);
 
                 RunOnUi(() =>
                 {
                     AssetSubmissions = subTask.Result?.Data ?? [];
                     DriveFilesFull = filesTask.Result?.Data ?? [];
+                    AssetsLedgerUploadDays = daysTask.Result ?? [];
                     _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
                     ModuleDataChanged?.Invoke(OaModule.Assets);
                 });
@@ -922,6 +963,118 @@ public sealed partial class WorkspaceStore
         _ = ExecuteUploadBatchAndSubmitAsync(batchItems, expectedMonth, diff, orderNo, notes);
     }
 
+    /// <summary>对齐 40def955 / 367494a2 / 70ac94b2：将多个本地作品文件夹加入跨目录暂存区，支持逐个指定目标目录后合并单次提交。</summary>
+    public void StageLocalFoldersForMultiDirUpload(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return;
+        var defaultDir = UploadDirectories.FirstOrDefault(d => d.Id == ActiveUploadDirectoryId) ?? UploadDirectories.FirstOrDefault();
+        var added = 0;
+        var totalSkipped = 0;
+
+        foreach (var rawPath in paths.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (StagedWorkFolders.Any(f => string.Equals(f.LocalPath, rawPath, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var (valid, skipped) = DriveUploadPlanner.EnumerateLocalPaths([rawPath]);
+            totalSkipped += skipped;
+            if (valid.Count == 0) continue;
+
+            var name = Path.GetFileName(rawPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (string.IsNullOrWhiteSpace(name)) name = rawPath;
+            StagedWorkFolders.Add(new StagedWorkFolder
+            {
+                FolderName = name,
+                LocalPath = rawPath,
+                UploadDirectoryId = defaultDir?.Id,
+                DifficultyClass = defaultDir?.DifficultyClass ?? AssetsUploadDifficultyClass,
+                Candidates = valid
+            });
+            added++;
+        }
+
+        if (added > 0)
+        {
+            var skipText = totalSkipped > 0 ? $"（已过滤 {totalSkipped} 个系统文件）" : "";
+            ShowToast($"已添加 {added} 个作品到跨目录批量提交区{skipText}，可分别为每个作品指定目录后统一提交", "info");
+            ModuleDataChanged?.Invoke(OaModule.Assets);
+        }
+        else
+        {
+            ShowToast("未发现可新增的有效作品文件（或已在列表中）", "info");
+        }
+    }
+
+    public void SetStagedFolderDirectory(string stagedId, long dirId)
+    {
+        var folder = StagedWorkFolders.FirstOrDefault(x => x.Id == stagedId);
+        var dir = UploadDirectories.FirstOrDefault(d => d.Id == dirId);
+        if (folder == null || dir == null) return;
+        folder.UploadDirectoryId = dir.Id;
+        folder.DifficultyClass = dir.DifficultyClass;
+        ModuleDataChanged?.Invoke(OaModule.Assets);
+    }
+
+    public void RemoveStagedFolder(string stagedId)
+    {
+        StagedWorkFolders.RemoveAll(x => x.Id == stagedId);
+        ModuleDataChanged?.Invoke(OaModule.Assets);
+    }
+
+    public void ClearStagedFolders()
+    {
+        StagedWorkFolders.Clear();
+        ModuleDataChanged?.Invoke(OaModule.Assets);
+    }
+
+    public void SubmitAllStagedFolders()
+    {
+        if (!IsLiveConnected || StagedWorkFolders.Count == 0) return;
+        var expectedMonth = DriveUploadPlanner.CurrentBusinessMonth();
+        var orderNo = string.IsNullOrWhiteSpace(AssetsUploadOrderNo) ? null : AssetsUploadOrderNo.Trim();
+        var notes = string.IsNullOrWhiteSpace(AssetsUploadNotes) ? null : AssetsUploadNotes.Trim();
+        var batchItems = new List<UploadItem>();
+
+        foreach (var folder in StagedWorkFolders)
+        {
+            var folderBatchId = $"folder-{Guid.NewGuid():N}";
+            var dirId = folder.UploadDirectoryId ?? ActiveUploadDirectoryId;
+            var diff = !string.IsNullOrWhiteSpace(folder.DifficultyClass)
+                ? folder.DifficultyClass
+                : (UploadDirectories.FirstOrDefault(d => d.Id == dirId)?.DifficultyClass ?? AssetsUploadDifficultyClass);
+
+            foreach (var c in folder.Candidates)
+            {
+                var item = new UploadItem
+                {
+                    Id = $"up-{Guid.NewGuid():N}",
+                    Name = c.DisplayName,
+                    RelativePath = c.RelativePath,
+                    Size = FormatBytes(c.SizeBytes),
+                    SizeBytes = c.SizeBytes,
+                    Progress = 0,
+                    State = "上传中",
+                    SourcePath = c.FullPath,
+                    UploadBatchId = folderBatchId,
+                    IsFolderUpload = c.IsFolderUpload,
+                    UploadDirectoryId = dirId,
+                    DifficultyClass = diff,
+                    OrderNo = orderNo
+                };
+                Uploads.Insert(0, item);
+                batchItems.Add(item);
+            }
+        }
+
+        var folderCount = StagedWorkFolders.Count;
+        StagedWorkFolders.Clear();
+        UploadsTicked?.Invoke();
+        ChromeChanged?.Invoke();
+        ModuleDataChanged?.Invoke(OaModule.Assets);
+        ShowToast($"已开始跨目录批量直传 {folderCount} 个作品（共 {batchItems.Count} 个文件），完成后合并生成计件提交单", "upload");
+
+        _ = ExecuteUploadBatchAndSubmitAsync(batchItems, expectedMonth, AssetsUploadDifficultyClass, orderNo, notes);
+    }
+
     private async Task ExecuteUploadBatchAndSubmitAsync(
         List<UploadItem> batchItems,
         string expectedBusinessMonth,
@@ -966,7 +1119,8 @@ public sealed partial class WorkspaceStore
                         item.RelativePath,
                         completed.SessionId,
                         item.UploadBatchId,
-                        item.UploadBatchId));
+                        item.UploadBatchId,
+                        item.DifficultyClass));
 
                     RunOnUi(() =>
                     {

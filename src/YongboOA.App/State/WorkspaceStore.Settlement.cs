@@ -15,7 +15,22 @@ public sealed partial class WorkspaceStore
     public string SettleBusinessMonth { get; set; } = DriveUploadPlanner.CurrentBusinessMonth();
     public string SettleStatsWorkerFilter { get; set; } = "all"; // all | fulltime | parttime
     public string SettleProfilesQuery { get; set; } = "";
+    public bool SettleProfilesHideDisabled { get; set; } = true;
     public string SettleEventsTypeFilter { get; set; } = "";
+    public string SettleEventsViewMode { get; set; } = "deletions"; // all | deletions
+    public string SettleEventsDateFilter { get; set; } = "";
+
+    // ---- 补录台账多维筛选（对齐 38475819） ----
+    public string SettleSuppDifficultyFilter { get; set; } = "";
+    public string SettleSuppStatusFilter { get; set; } = "";
+    public string SettleSuppOrderQuery { get; set; } = "";
+    public string SettleSuppDateFrom { get; set; } = "";
+    public string SettleSuppDateTo { get; set; } = "";
+
+    // ---- 批量重算多人范围与确认回执（对齐 ef6b5eb2） ----
+    public HashSet<long> SettleRepriceSelectedPayeeIds { get; } = [];
+    public BatchRepriceResultDto? LastBatchRepriceReceipt { get; private set; }
+    public string? LastBatchRepriceReceiptSummary { get; private set; }
 
     // ---- 个人收入与隐藏态 ----
     public MySettlementAccessState MySettlementState { get; private set; } = MySettlementAccessState.Visible;
@@ -101,9 +116,19 @@ public sealed partial class WorkspaceStore
         PricingPromoCoupons = [];
         LastBatchRepricePreview = null;
         LastBatchRepriceScope = null;
+        LastBatchRepriceReceipt = null;
+        LastBatchRepriceReceiptSummary = null;
+        SettleRepriceSelectedPayeeIds.Clear();
         WorkbenchProfiles = [];
         WorkbenchAuditEvents = [];
         SettlementMetrics = [];
+    }
+
+    public void ClearBatchRepriceReceipt()
+    {
+        LastBatchRepriceReceipt = null;
+        LastBatchRepriceReceiptSummary = null;
+        ModuleDataChanged?.Invoke(OaModule.Settle);
     }
 
     public void InvalidateSettlementCache() => _settleTabCacheAt.Clear();
@@ -291,7 +316,12 @@ public sealed partial class WorkspaceStore
     {
         var tab = SettleActiveTab;
         var month = SettleBusinessMonth;
-        var cacheKey = $"{tab}|{month}|{(tab == "profiles" ? SettleProfilesQuery : "")}";
+        var cacheKey = tab switch
+        {
+            "profiles" => $"{tab}|{month}|{SettleProfilesQuery}|{SettleEventsViewMode}|{SettleEventsDateFilter}|{SettleEventsTypeFilter}",
+            "supplements" => $"{tab}|{month}|{SettleSuppDifficultyFilter}|{SettleSuppStatusFilter}|{SettleSuppOrderQuery}|{SettleSuppDateFrom}|{SettleSuppDateTo}",
+            _ => $"{tab}|{month}"
+        };
         if (IsSettleCacheFresh(cacheKey, force))
         {
             RunOnUi(() =>
@@ -418,7 +448,17 @@ public sealed partial class WorkspaceStore
                 }
 
                 var permTask = SafeCallAsync(() => Api.WorkbenchSettlement.ListSupplementPermissionsAsync(businessMonth: SettleBusinessMonth, page: 1, pageSize: 60));
-                var listTask = SafeCallAsync(() => Api.WorkbenchSettlement.ListSupplementsAsync(businessMonth: SettleBusinessMonth, page: 1, pageSize: 80));
+                var listTask = SafeCallAsync(() => Api.WorkbenchSettlement.ListSupplementsAsync(
+                    businessMonth: SettleBusinessMonth,
+                    page: 1,
+                    pageSize: 100,
+                    difficultyClass: string.IsNullOrWhiteSpace(SettleSuppDifficultyFilter) ? null : SettleSuppDifficultyFilter.Trim(),
+                    orderNo: string.IsNullOrWhiteSpace(SettleSuppOrderQuery) ? null : SettleSuppOrderQuery.Trim(),
+                    status: string.IsNullOrWhiteSpace(SettleSuppStatusFilter) ? null : SettleSuppStatusFilter.Trim(),
+                    supplementDateFrom: string.IsNullOrWhiteSpace(SettleSuppDateFrom) ? null : SettleSuppDateFrom.Trim(),
+                    supplementDateTo: string.IsNullOrWhiteSpace(SettleSuppDateTo) ? null : SettleSuppDateTo.Trim(),
+                    sortBy: "supplement_date",
+                    sortDir: "desc"));
                 var diffTask = SafeCallAsync(() => Api.WorkbenchPricing.ListDifficultyClassesAsync(admin: false));
                 var profTask = WorkbenchProfiles.Count == 0 && IsProfileAdmin
                     ? SafeCallAsync(() => Api.WorkbenchAdmin.ListProfilesAsync(page: 1, pageSize: 100))
@@ -467,11 +507,14 @@ public sealed partial class WorkspaceStore
                 }
 
                 var diffTask = SafeCallAsync(() => Api.WorkbenchPricing.ListDifficultyClassesAsync(admin: true));
-                var matrixTask = SafeCallAsync(() => Api.WorkbenchPricing.ListPriceMatrixAsync(page: 1, pageSize: 100));
-                var dedTask = SafeCallAsync(() => Api.WorkbenchPricing.ListDeductionRulesAsync(page: 1, pageSize: 100));
-                var welTask = SafeCallAsync(() => Api.WorkbenchPricing.ListWelfareRulesAsync(page: 1, pageSize: 100));
-                var promoTask = SafeCallAsync(() => Api.WorkbenchPricing.ListPromoCouponsAsync(page: 1, pageSize: 100));
-                await Task.WhenAll(diffTask, matrixTask, dedTask, welTask, promoTask).ConfigureAwait(false);
+                var matrixTask = SafeCallAsync(() => Api.WorkbenchPricing.ListPriceMatrixAsync(page: 1, pageSize: 200));
+                var dedTask = SafeCallAsync(() => Api.WorkbenchPricing.ListDeductionRulesAsync(page: 1, pageSize: 200));
+                var welTask = SafeCallAsync(() => Api.WorkbenchPricing.ListWelfareRulesAsync(page: 1, pageSize: 200));
+                var promoTask = SafeCallAsync(() => Api.WorkbenchPricing.ListPromoCouponsAsync(page: 1, pageSize: 200));
+                var profTask = WorkbenchProfiles.Count == 0 && IsProfileAdmin
+                    ? SafeCallAsync(() => Api.WorkbenchAdmin.ListProfilesAsync(page: 1, pageSize: 150))
+                    : Task.FromResult<ApiPagedEnvelope<AssetWorkbenchProfileDto>?>(null);
+                await Task.WhenAll(diffTask, matrixTask, dedTask, welTask, promoTask, profTask).ConfigureAwait(false);
 
                 RunOnUi(() =>
                 {
@@ -481,6 +524,7 @@ public sealed partial class WorkspaceStore
                     PricingDeductionRules = dedTask.Result?.Data ?? [];
                     PricingWelfareRules = welTask.Result?.Data ?? [];
                     PricingPromoCoupons = promoTask.Result?.Data ?? [];
+                    if (profTask.Result?.Data is { Count: > 0 } profs) WorkbenchProfiles = profs;
                     _moduleBanners[OaModule.Settle] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
                     ModuleDataChanged?.Invoke(OaModule.Settle);
                 });
@@ -496,12 +540,14 @@ public sealed partial class WorkspaceStore
                 }
 
                 var profTask = IsProfileAdmin
-                    ? SafeCallAsync(() => Api.WorkbenchAdmin.ListProfilesAsync(q: string.IsNullOrWhiteSpace(SettleProfilesQuery) ? null : SettleProfilesQuery.Trim(), page: 1, pageSize: 80))
+                    ? SafeCallAsync(() => Api.WorkbenchAdmin.ListProfilesAsync(q: string.IsNullOrWhiteSpace(SettleProfilesQuery) ? null : SettleProfilesQuery.Trim(), page: 1, pageSize: 120))
                     : Task.FromResult<ApiPagedEnvelope<AssetWorkbenchProfileDto>?>(null);
                 var evTask = SafeCallAsync(() => Api.WorkbenchAdmin.ListEventsAsync(
                     eventType: string.IsNullOrWhiteSpace(SettleEventsTypeFilter) ? null : SettleEventsTypeFilter,
                     page: 1,
-                    pageSize: 60));
+                    pageSize: 80,
+                    view: SettleEventsViewMode == "deletions" ? "deletions" : null,
+                    date: string.IsNullOrWhiteSpace(SettleEventsDateFilter) ? null : SettleEventsDateFilter.Trim()));
                 await Task.WhenAll(profTask, evTask).ConfigureAwait(false);
 
                 RunOnUi(() =>
@@ -583,9 +629,18 @@ public sealed partial class WorkspaceStore
         }
         try
         {
-            var res = await Api.WorkbenchPricing.ConfirmBatchRepriceAsync(LastBatchRepriceScope, LastBatchRepricePreview.PreviewToken).ConfigureAwait(false);
+            var scopeSnapshot = LastBatchRepriceScope;
+            var res = await Api.WorkbenchPricing.ConfirmBatchRepriceAsync(scopeSnapshot, LastBatchRepricePreview.PreviewToken).ConfigureAwait(false);
             RunOnUi(() =>
             {
+                LastBatchRepriceReceipt = res;
+                var rangeText = string.IsNullOrWhiteSpace(scopeSnapshot.SubmittedFrom) && string.IsNullOrWhiteSpace(scopeSnapshot.SubmittedTo)
+                    ? "整月"
+                    : $"{scopeSnapshot.SubmittedFrom ?? "月初"} ~ {scopeSnapshot.SubmittedTo ?? "月末"}";
+                var peopleText = scopeSnapshot.PayeeUserIds is { Count: > 0 } pids
+                    ? $"指定 {pids.Count} 人"
+                    : "全部适用人员";
+                LastBatchRepriceReceiptSummary = $"规则 #{scopeSnapshot.RuleId} · {scopeSnapshot.BusinessMonth}（{rangeText} · {peopleText}）";
                 LastBatchRepricePreview = null;
                 LastBatchRepriceScope = null;
                 InvalidateSettlementCache();

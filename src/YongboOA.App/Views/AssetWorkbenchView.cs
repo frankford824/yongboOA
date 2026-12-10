@@ -7,7 +7,9 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
+using WinRT.Interop;
 using YongboOA.App.Controls;
 using YongboOA.App.Platform;
 using YongboOA.App.State;
@@ -1942,6 +1944,15 @@ public sealed class AssetWorkbenchView : Grid
 
         var pickBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
         pickBtns.Children.Add(UiHelpers.PrimaryButton("选择作品文件夹", p, S(12.5), () => _store.RequestLocalFolderPick()));
+        pickBtns.Children.Add(UiHelpers.QuietButton("添加文件夹到跨目录批交", p, S(12.5), false, async () =>
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, Win32WindowHelper.GetHwnd(App.CurrentApp.MainWindow));
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder != null && !string.IsNullOrWhiteSpace(folder.Path))
+                _store.StageLocalFoldersForMultiDirUpload([folder.Path]);
+        }));
         pickBtns.Children.Add(UiHelpers.QuietButton("选择文件", p, S(12.5), false, () => _store.RequestLocalFilesPick()));
         if (_store.MySupplementMonths.Count > 0)
         {
@@ -1956,7 +1967,7 @@ public sealed class AssetWorkbenchView : Grid
         dropZone.DragOver += (_, e) =>
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
-            e.DragUIOverride.Caption = "松开即可高速直传并生成计件提交单";
+            e.DragUIOverride.Caption = "松开即可高速直传；拖入多个作品文件夹可跨目录批量分配";
         };
         dropZone.Drop += async (_, e) =>
         {
@@ -1965,18 +1976,107 @@ public sealed class AssetWorkbenchView : Grid
             {
                 var items = await e.DataView.GetStorageItemsAsync();
                 var paths = items.Select(it => it.Path).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
-                var (valid, skipped) = DriveUploadPlanner.EnumerateLocalPaths(paths);
-                _store.QueueLocalCandidatesForUploadAndSubmit("拖放文件", valid, skipped);
+                var folderPaths = paths.Where(Directory.Exists).ToList();
+                // 对齐 367494a2 / 70ac94b2：拖入多个作品文件夹或暂存区已有项目时，进入交互式跨目录多文件夹批量分配区
+                if (folderPaths.Count > 1 || (_store.StagedWorkFolders.Count > 0 && folderPaths.Count > 0))
+                {
+                    _store.StageLocalFoldersForMultiDirUpload(folderPaths);
+                }
+                else
+                {
+                    var (valid, skipped) = DriveUploadPlanner.EnumerateLocalPaths(paths);
+                    _store.QueueLocalCandidatesForUploadAndSubmit("拖放文件", valid, skipped);
+                }
             }
             catch (Exception ex) { _store.ShowToast($"读取拖放内容失败：{ex.Message}", "warn"); }
         };
 
         formCard.Children.Add(dropZone);
+
+        // 跨目录多作品文件夹批量分配暂存区
+        if (_store.StagedWorkFolders.Count > 0)
+        {
+            var stageBox = new StackPanel { Spacing = 8, Padding = new Thickness(12, 10, 12, 10) };
+            var stageHead = new Grid { ColumnSpacing = 8 };
+            stageHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            stageHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var totalFiles = _store.StagedWorkFolders.Sum(f => f.Candidates.Count);
+            stageHead.Children.Add(new TextBlock
+            {
+                Text = $"跨目录批量交稿暂存区（{_store.StagedWorkFolders.Count} 个作品 · 共 {totalFiles} 个文件，可分别指定目标目录后合并一次提交）",
+                FontSize = S(13),
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiHelpers.Brush(p.Fg),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            });
+            var stageOps = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            stageOps.Children.Add(UiHelpers.QuietButton("清空", p, S(11.5), false, () => _store.ClearStagedFolders()));
+            stageOps.Children.Add(UiHelpers.PrimaryButton($"全部合并上传提交 ({_store.StagedWorkFolders.Count})", p, S(12), () => _store.SubmitAllStagedFolders()));
+            Grid.SetColumn(stageOps, 1);
+            stageHead.Children.Add(stageOps);
+            stageBox.Children.Add(stageHead);
+
+            foreach (var folder in _store.StagedWorkFolders)
+            {
+                var capFolder = folder;
+                var fRow = new Grid { ColumnSpacing = 10, Padding = new Thickness(8, 6, 8, 6) };
+                fRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                fRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                fRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var fInfo = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+                fInfo.Children.Add(new TextBlock { Text = folder.FolderName, FontSize = S(12.5), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
+                fInfo.Children.Add(new TextBlock { Text = $"{folder.Candidates.Count} 个文件 · {WorkspaceStore.FormatBytes(folder.TotalBytes)} · {folder.LocalPath}", FontSize = S(11), Foreground = UiHelpers.Brush(p.Muted), TextTrimming = TextTrimming.CharacterEllipsis });
+                fRow.Children.Add(fInfo);
+
+                if (_store.UploadDirectories.Count > 0)
+                {
+                    var uploadDirs = _store.UploadDirectories.ToList();
+                    var dirCombo = new ComboBox
+                    {
+                        Width = 190,
+                        ItemsSource = uploadDirs.Select(d => $"{d.Name} ({d.DifficultyClass})").ToList(),
+                        SelectedIndex = Math.Max(0, uploadDirs.FindIndex(d => d.Id == folder.UploadDirectoryId))
+                    };
+                    dirCombo.SelectionChanged += (_, _) =>
+                    {
+                        if (dirCombo.SelectedIndex >= 0 && dirCombo.SelectedIndex < uploadDirs.Count)
+                            _store.SetStagedFolderDirectory(capFolder.Id, uploadDirs[dirCombo.SelectedIndex].Id);
+                    };
+                    Grid.SetColumn(dirCombo, 1);
+                    fRow.Children.Add(dirCombo);
+                }
+
+                var rmBtn = UiHelpers.GhostButton("移除", p, S(11.5), () => _store.RemoveStagedFolder(capFolder.Id));
+                Grid.SetColumn(rmBtn, 2);
+                fRow.Children.Add(rmBtn);
+
+                stageBox.Children.Add(new Border
+                {
+                    Background = UiHelpers.Brush(p.Card),
+                    BorderBrush = UiHelpers.Brush(p.Line),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Child = fRow
+                });
+            }
+
+            formCard.Children.Add(new Border
+            {
+                Background = UiHelpers.Brush(p.Feed),
+                BorderBrush = UiHelpers.Brush(p.AccentLine),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Child = stageBox
+            });
+        }
+
         root.Children.Add(UiHelpers.Card(formCard, p));
     }
 
     // =========================================================================
-    // 上传台账
+    // 上传台账（对齐 b209ea4a / 7507509a / c9797c77 / 927623a8：多选分类 + 补录日期 + 人员类型全量导出 + 上传日历打点）
     // =========================================================================
     private void BuildLedgerContent(StackPanel root, ThemePalette p)
     {
@@ -1993,24 +2093,36 @@ public sealed class AssetWorkbenchView : Grid
             onChanged: ym =>
             {
                 _store.AssetsLedgerMonth = ym;
+                _store.AssetsLedgerCreatedDate = "";
                 _ = _store.RefreshActiveAssetsTabAsync(force: true);
             });
         bar.Children.Add(monthPickerEl);
 
-        var exportBtn = UiHelpers.PrimaryButton("导出 .xlsx", p, S(12), () =>
+        var exportBtn = UiHelpers.PrimaryButton("全量导出 .xlsx", p, S(12), () =>
         {
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    var rows = await _store.Api.Workbench.ExportDriveFilesAsync(dirId: _store.AssetsBrowseDirectoryId);
+                    var dirIds = _store.AssetsLedgerDirIds.Count > 0 ? _store.AssetsLedgerDirIds.ToList() : null;
+                    var day = string.IsNullOrWhiteSpace(_store.AssetsLedgerCreatedDate) ? null : _store.AssetsLedgerCreatedDate.Trim();
+                    var rows = await _store.Api.Workbench.ExportDriveFilesAsync(
+                        dirId: dirIds == null ? _store.AssetsBrowseDirectoryId : null,
+                        q: string.IsNullOrWhiteSpace(_store.AssetsSearchQuery) ? null : _store.AssetsSearchQuery.Trim(),
+                        workerType: string.IsNullOrWhiteSpace(_store.AssetsLedgerWorkerType) ? null : _store.AssetsLedgerWorkerType,
+                        operationSource: string.IsNullOrWhiteSpace(_store.AssetsLedgerOperationSource) ? null : _store.AssetsLedgerOperationSource,
+                        createdFrom: day,
+                        createdTo: day,
+                        dirIds: dirIds,
+                        supplementDate: string.IsNullOrWhiteSpace(_store.AssetsLedgerSupplementDate) ? null : _store.AssetsLedgerSupplementDate.Trim());
                     var sheet = new SheetSpec(
                         "上传台账",
-                        ["文件ID", "提交单号", "业务月份", "上传目录", "单号", "文件名", "相对路径", "创建人", "工种", "难度", "大小(字节)", "质检状态", "金额", "上传时间"],
+                        ["文件ID", "提交单号", "业务月份", "上传目录", "单号", "补录日期", "文件名", "相对路径", "创建人", "工种", "来源", "难度", "大小(字节)", "质检状态", "金额", "上传时间"],
                         rows.Select(r => (IReadOnlyList<string>)
                         [
                             r.Id.ToString(), r.SubmissionNo, r.BusinessMonth, r.UploadDirectoryName, r.OrderNo,
-                            r.EffectiveName, r.RelativePath ?? "", r.OwnerName ?? "", WorkspaceStore.MapWorkerTypeLabel(r.OwnerWorkerType),
+                            r.SupplementDate ?? "", r.EffectiveName, r.RelativePath ?? "", r.OwnerName ?? "",
+                            WorkspaceStore.MapWorkerTypeLabel(r.OwnerWorkerType), r.OperationSource ?? "",
                             r.DifficultyClass ?? "", r.FileSize.ToString(), r.QcStatus ?? "",
                             r.GrossAmount?.ToString("F2") ?? "", r.CreatedAt
                         ]).ToList());
@@ -2019,7 +2131,7 @@ public sealed class AssetWorkbenchView : Grid
                     Directory.CreateDirectory(dir);
                     var path = Path.Combine(dir, $"上传台账_{_store.AssetsLedgerMonth}_{DateTime.Now:HHmmss}.xlsx");
                     await File.WriteAllBytesAsync(path, bytes);
-                    _store.ShowToast($"已导出上传台账（{rows.Count} 条）：{path}", "checkmark");
+                    _store.ShowToast($"已按当前筛选全量导出上传台账（{rows.Count} 条）：{path}", "checkmark");
                     WorkspaceStore.OpenLocalPathInExplorer(path);
                 }
                 catch (Exception ex) { _store.ShowToast($"导出台账失败：{ex.Message}", "warn"); }
@@ -2032,6 +2144,145 @@ public sealed class AssetWorkbenchView : Grid
         Grid.SetColumn(trailing, 2);
         bar.Children.Add(trailing);
         root.Children.Add(bar);
+
+        // 多选分类 + 人员类型 + 来源 + 补录日期筛选卡片
+        var filterCard = new StackPanel { Spacing = 8 };
+        if (_store.UploadDirectories.Count > 0)
+        {
+            var dirChips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            dirChips.Children.Add(new TextBlock { Text = "分类多选：", FontSize = S(11.5), Foreground = UiHelpers.Brush(p.Sub), VerticalAlignment = VerticalAlignment.Center });
+            dirChips.Children.Add(UiHelpers.QuietButton("全部分类", p, S(11), _store.AssetsLedgerDirIds.Count == 0, () =>
+            {
+                _store.AssetsLedgerDirIds.Clear();
+                _ = _store.RefreshActiveAssetsTabAsync(force: true);
+            }));
+            foreach (var d in _store.UploadDirectories)
+            {
+                var capId = d.Id;
+                var sel = _store.AssetsLedgerDirIds.Contains(d.Id);
+                dirChips.Children.Add(UiHelpers.QuietButton(sel ? $"✓ {d.Name}" : d.Name, p, S(11), sel, () =>
+                {
+                    if (!_store.AssetsLedgerDirIds.Add(capId)) _store.AssetsLedgerDirIds.Remove(capId);
+                    _ = _store.RefreshActiveAssetsTabAsync(force: true);
+                }));
+            }
+            filterCard.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = dirChips });
+        }
+
+        var row2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var (wtVal, wtLbl) in new[] { ("", "全部人员"), ("fulltime", "全职"), ("parttime", "兼职") })
+        {
+            var capWt = wtVal;
+            row2.Children.Add(UiHelpers.QuietButton(wtLbl, p, S(11.5), _store.AssetsLedgerWorkerType == wtVal, () =>
+            {
+                _store.AssetsLedgerWorkerType = capWt;
+                _ = _store.RefreshActiveAssetsTabAsync(force: true);
+            }));
+        }
+        foreach (var (srcVal, srcLbl) in new[] { ("", "全部来源"), ("normal_upload", "日常上传"), ("supplement", "补录作品") })
+        {
+            var capSrc = srcVal;
+            row2.Children.Add(UiHelpers.QuietButton(srcLbl, p, S(11.5), _store.AssetsLedgerOperationSource == srcVal, () =>
+            {
+                _store.AssetsLedgerOperationSource = capSrc;
+                _ = _store.RefreshActiveAssetsTabAsync(force: true);
+            }));
+        }
+        var suppDatePicker = UiHelpers.CreateDatePicker(_store.AssetsLedgerSupplementDate, p, placeholder: "按补录日期筛选", defaultToToday: false);
+        suppDatePicker.Width = 148;
+        row2.Children.Add(suppDatePicker);
+        row2.Children.Add(UiHelpers.QuietButton("筛选补录日", p, S(11.5), !string.IsNullOrWhiteSpace(_store.AssetsLedgerSupplementDate), () =>
+        {
+            _store.AssetsLedgerSupplementDate = UiHelpers.ReadDateString(suppDatePicker, "");
+            _ = _store.RefreshActiveAssetsTabAsync(force: true);
+        }));
+        if (!string.IsNullOrWhiteSpace(_store.AssetsLedgerSupplementDate) || !string.IsNullOrWhiteSpace(_store.AssetsLedgerCreatedDate))
+        {
+            row2.Children.Add(UiHelpers.QuietButton("清除日期", p, S(11.5), false, () =>
+            {
+                _store.AssetsLedgerSupplementDate = "";
+                _store.AssetsLedgerCreatedDate = "";
+                _ = _store.RefreshActiveAssetsTabAsync(force: true);
+            }));
+        }
+        filterCard.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = row2 });
+
+        // 对齐 927623a8：当月上传日历有上传记录的日期打点条（点击按日筛选）
+        if (_store.AssetsLedgerUploadDays.Count > 0)
+        {
+            var daysStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+            daysStrip.Children.Add(new TextBlock { Text = $"有上传记录日期 ({_store.AssetsLedgerUploadDays.Count}天)：", FontSize = S(11.5), Foreground = UiHelpers.Brush(p.Sub), VerticalAlignment = VerticalAlignment.Center });
+            foreach (var dayStr in _store.AssetsLedgerUploadDays.OrderByDescending(x => x))
+            {
+                var capDay = dayStr;
+                var active = string.Equals(_store.AssetsLedgerCreatedDate, dayStr, StringComparison.Ordinal);
+                var shortLbl = dayStr.Length >= 10 ? dayStr[5..] : dayStr;
+                daysStrip.Children.Add(UiHelpers.QuietButton(active ? $"● {shortLbl}" : $"• {shortLbl}", p, S(11), active, () =>
+                {
+                    _store.AssetsLedgerCreatedDate = active ? "" : capDay;
+                    _ = _store.RefreshActiveAssetsTabAsync(force: true);
+                }));
+            }
+            filterCard.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Content = daysStrip });
+        }
+
+        root.Children.Add(UiHelpers.Card(filterCard, p, new Thickness(12, 10, 12, 10)));
+
+        // 按筛选条件命中的文件台账明细（展示补录日期与自助移动入口）
+        if (_store.DriveFilesFull.Count > 0)
+        {
+            var fHead = new TextBlock
+            {
+                Text = $"上传文件台账明细（当前页 {_store.DriveFilesFull.Count} 条）",
+                FontSize = S(13.5),
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiHelpers.Brush(p.Fg),
+                Margin = new Thickness(14, 12, 14, 8)
+            };
+            var fList = new StackPanel { Spacing = 0 };
+            fList.Children.Add(fHead);
+            for (var i = 0; i < Math.Min(40, _store.DriveFilesFull.Count); i++)
+            {
+                var f = _store.DriveFilesFull[i];
+                var capFile = f;
+                var fRow = new Grid { ColumnSpacing = 10, Padding = new Thickness(14, 8, 14, 8) };
+                fRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                fRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                fRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var meta = new StackPanel { Spacing = 2 };
+                meta.Children.Add(new TextBlock { Text = $"{f.EffectiveName}  ·  {f.UploadDirectoryName} ({f.DifficultyClass ?? "-"})", FontSize = S(12.5), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg), TextTrimming = TextTrimming.CharacterEllipsis });
+                var suppText = !string.IsNullOrWhiteSpace(f.SupplementDate) ? $" · 补录日 {f.SupplementDate}" : "";
+                meta.Children.Add(new TextBlock
+                {
+                    Text = $"{f.SubmissionNo} · {f.OwnerName ?? "-"} ({WorkspaceStore.MapWorkerTypeLabel(f.OwnerWorkerType)}){suppText} · {f.CreatedAt}",
+                    FontFamily = FontCatalog.MonospaceFont,
+                    FontSize = S(11),
+                    Foreground = UiHelpers.Brush(p.Muted),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                fRow.Children.Add(meta);
+
+                var stPill = UiHelpers.StatusPill(string.IsNullOrWhiteSpace(f.SettlementStatus) ? (f.OperationSource ?? "已上传") : f.SettlementStatus!, p, S(10));
+                Grid.SetColumn(stPill, 1);
+                fRow.Children.Add(stPill);
+
+                var moveBtn = UiHelpers.QuietButton("移动分类", p, S(11), false, () =>
+                {
+                    if (XamlRoot != null) _ = AssetWorkbenchDialogs.ShowBatchMoveDialogAsync(_store, XamlRoot, [capFile.Id]);
+                });
+                Grid.SetColumn(moveBtn, 2);
+                fRow.Children.Add(moveBtn);
+
+                fList.Children.Add(new Border
+                {
+                    BorderBrush = i < Math.Min(40, _store.DriveFilesFull.Count) - 1 ? UiHelpers.Brush(p.Line) : new SolidColorBrush(Colors.Transparent),
+                    BorderThickness = i < Math.Min(40, _store.DriveFilesFull.Count) - 1 ? new Thickness(0, 0, 0, 1) : new Thickness(0),
+                    Child = fRow
+                });
+            }
+            root.Children.Add(UiHelpers.Card(fList, p, new Thickness(0)));
+        }
 
         if (_store.AssetSubmissions.Count == 0)
         {

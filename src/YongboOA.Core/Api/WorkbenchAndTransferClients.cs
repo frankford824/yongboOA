@@ -12,7 +12,8 @@ public sealed record UploadedSessionItem(
     string RelativePath,
     string? SessionId,
     string? UploadBatchId,
-    string? FolderSelectionId) : IPieceworkGroupSource;
+    string? FolderSelectionId,
+    string? DifficultyClass = null) : IPieceworkGroupSource;
 
 /// <summary>
 /// 独立的文件传输客户端（不携带业务 Cookie / Bearer 凭证）：
@@ -367,13 +368,28 @@ public sealed class WorkbenchDriveClient
         return resp.Data ?? [];
     }
 
-    public async Task<List<string>> ListDriveUploadDaysAsync(string month, long? dirId = null, string? workerType = null, CancellationToken ct = default)
+    public async Task<List<string>> ListDriveUploadDaysAsync(
+        string month,
+        long? dirId = null,
+        IReadOnlyList<long>? dirIds = null,
+        string? workerType = null,
+        string? supplementDate = null,
+        string? operationSource = null,
+        string? q = null,
+        string? owner = null,
+        CancellationToken ct = default)
     {
+        var dirIdsParam = dirIds is { Count: > 0 } ? string.Join(",", dirIds.Where(x => x > 0).Distinct()) : null;
         var url = YongboHttpTransport.BuildQuery(
             "/v1/asset-workbench/drive/upload-days",
             ("month", month),
-            ("dir_id", dirId?.ToString()),
-            ("worker_type", workerType));
+            ("dir_id", string.IsNullOrEmpty(dirIdsParam) ? dirId?.ToString() : null),
+            ("dir_ids", dirIdsParam),
+            ("worker_type", workerType),
+            ("supplement_date", supplementDate),
+            ("operation_source", operationSource),
+            ("q", q),
+            ("owner", owner));
         var resp = await _transport.SendJsonAsync<ApiDataEnvelope<List<string>>>(
             HttpMethod.Get, url, "/v1/asset-workbench/drive/upload-days", cancellationToken: ct).ConfigureAwait(false);
         return resp.Data ?? [];
@@ -409,17 +425,22 @@ public sealed class WorkbenchDriveClient
         string? createdTo = null,
         int page = 1,
         int pageSize = 50,
+        IReadOnlyList<long>? dirIds = null,
+        string? supplementDate = null,
         CancellationToken ct = default)
     {
+        var dirIdsParam = !unassigned && dirIds is { Count: > 0 } ? string.Join(",", dirIds.Where(x => x > 0).Distinct()) : null;
         var url = YongboHttpTransport.BuildQuery(
             "/v1/asset-workbench/drive/files",
             ("unassigned", unassigned ? "1" : null),
-            ("dir_id", !unassigned && dirId.HasValue ? dirId.Value.ToString() : null),
+            ("dir_id", !unassigned && string.IsNullOrEmpty(dirIdsParam) && dirId.HasValue ? dirId.Value.ToString() : null),
+            ("dir_ids", dirIdsParam),
             ("q", q),
             ("order_no", orderNo),
             ("owner", owner),
             ("owner_user_id", ownerUserId?.ToString()),
             ("worker_type", workerType),
+            ("supplement_date", supplementDate),
             ("operation_source", operationSource),
             ("created_from", createdFrom),
             ("created_to", createdTo),
@@ -436,13 +457,20 @@ public sealed class WorkbenchDriveClient
         string? operationSource = null,
         string? createdFrom = null,
         string? createdTo = null,
+        IReadOnlyList<long>? dirIds = null,
+        string? supplementDate = null,
+        string? owner = null,
         CancellationToken ct = default)
     {
+        var dirIdsParam = dirIds is { Count: > 0 } ? string.Join(",", dirIds.Where(x => x > 0).Distinct()) : null;
         var url = YongboHttpTransport.BuildQuery(
             "/v1/asset-workbench/drive/files/export",
-            ("dir_id", dirId?.ToString()),
+            ("dir_id", string.IsNullOrEmpty(dirIdsParam) ? dirId?.ToString() : null),
+            ("dir_ids", dirIdsParam),
             ("q", q),
+            ("owner", owner),
             ("worker_type", workerType),
+            ("supplement_date", supplementDate),
             ("operation_source", operationSource),
             ("created_from", createdFrom),
             ("created_to", createdTo));
@@ -730,14 +758,19 @@ public sealed class WorkbenchDriveClient
                 ? DriveUploadPlanner.CurrentBusinessMonth()
                 : expectedBusinessMonth,
             MonthRolloverAck = monthRolloverAck,
-            Items = groups.Select(g => new WorkbenchSubmissionItemRequestDto
+            Items = groups.Select(g =>
             {
-                OrderNo = string.IsNullOrWhiteSpace(orderNo) ? null : orderNo.Trim(),
-                DifficultyClass = string.IsNullOrWhiteSpace(difficultyClass) ? null : difficultyClass.Trim(),
-                Finalized = true,
-                PageCount = 1,
-                ItemCount = 1,
-                UploadSessionIds = g.Items.Select(x => x.SessionId!).ToList()
+                var itemDiff = g.Items.Select(x => x.DifficultyClass).FirstOrDefault(d => !string.IsNullOrWhiteSpace(d))
+                    ?? difficultyClass;
+                return new WorkbenchSubmissionItemRequestDto
+                {
+                    OrderNo = string.IsNullOrWhiteSpace(orderNo) ? null : orderNo.Trim(),
+                    DifficultyClass = string.IsNullOrWhiteSpace(itemDiff) ? null : itemDiff!.Trim(),
+                    Finalized = true,
+                    PageCount = 1,
+                    ItemCount = 1,
+                    UploadSessionIds = g.Items.Select(x => x.SessionId!).ToList()
+                };
             }).ToList()
         };
 

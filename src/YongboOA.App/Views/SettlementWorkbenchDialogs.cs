@@ -291,97 +291,155 @@ public static class SettlementWorkbenchDialogs
 
     public static async Task ShowErrorExcelPreviewAndImportDialogAsync(WorkspaceStore store, XamlRoot xamlRoot, nint hwnd, string businessMonth)
     {
-        var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add(".xlsx");
-        picker.FileTypeFilter.Add(".xls");
-        InitializeWithWindow.Initialize(picker, hwnd);
-        var file = await picker.PickSingleFileAsync();
-        if (file == null) return;
-
-        byte[] bytes;
-        try { bytes = await File.ReadAllBytesAsync(file.Path); }
-        catch (Exception ex) { store.ShowToast($"读取 Excel 失败：{ex.Message}", "warn"); return; }
-
-        store.ShowToast("正在上传预检出错表，请稍候...", "info");
-        List<QualityImportReviewRowDto> rows;
-        try
+        var currentMonth = string.IsNullOrWhiteSpace(businessMonth) ? store.SettleBusinessMonth : businessMonth;
+        while (true)
         {
-            rows = await store.Api.WorkbenchSettlement.PreviewErrorImportExcelAsync(businessMonth, file.Name, bytes);
-        }
-        catch (Exception ex)
-        {
-            store.ShowToast($"出错表预检失败：{ex.Message}", "warn");
-            return;
-        }
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".xlsx");
+            picker.FileTypeFilter.Add(".xls");
+            InitializeWithWindow.Initialize(picker, hwnd);
+            var file = await picker.PickSingleFileAsync();
+            if (file == null) return;
 
-        var p = store.Settings.CurrentPalette;
-        var overrideMap = new Dictionary<(int Sheet, int Row), string>();
-        var list = new StackPanel { Spacing = 8 };
-        var blockingCount = rows.Count(r => r.Blocking);
-        var needTypeCount = rows.Count(r => r.NeedsPayrollType);
+            byte[] bytes;
+            try { bytes = await File.ReadAllBytesAsync(file.Path); }
+            catch (Exception ex) { store.ShowToast($"读取 Excel 失败：{ex.Message}", "warn"); return; }
 
-        list.Children.Add(new TextBlock
-        {
-            Text = $"文件：{file.Name} · 共 {rows.Count} 行 · 需指定归属 {needTypeCount} 行 · 阻断错误 {blockingCount} 行",
-            FontWeight = FontWeights.SemiBold,
-            Foreground = blockingCount > 0 ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Fg),
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        foreach (var r in rows.Take(60))
-        {
-            var cap = r;
-            var rowPanel = new StackPanel { Spacing = 4, Padding = new Thickness(10, 8, 10, 8) };
-            rowPanel.Children.Add(new TextBlock
+            var p = store.Settings.CurrentPalette;
+            store.ShowToast($"正在预检 {currentMonth} 质检出错表，请稍候...", "info");
+            List<QualityImportReviewRowDto>? rows = null;
+            string? previewError = null;
+            try
             {
-                Text = $"Sheet {r.Sheet} 第 {r.Row} 行 · {r.PayeeName} · 单号 {r.OrderNo} · 难度 {r.DifficultyClass} · 出错 {r.ErrorCount} 次 · 状态：{r.MatchStatus}",
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = r.Blocking ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Fg),
-                TextWrapping = TextWrapping.Wrap
-            });
-            if (!string.IsNullOrWhiteSpace(r.Message))
-                rowPanel.Children.Add(new TextBlock { Text = r.Message, FontSize = 11.5, Foreground = UiHelpers.Brush(p.Sub), TextWrapping = TextWrapping.Wrap });
-
-            if (r.NeedsPayrollType)
+                rows = await store.Api.WorkbenchSettlement.PreviewErrorImportExcelAsync(currentMonth, file.Name, bytes);
+            }
+            catch (Exception ex)
             {
-                overrideMap[(r.Sheet, r.Row)] = "normal_piecework";
-                var combo = BuildPayrollTypeCombo("请指定归属工资行", "normal_piecework");
-                combo.SelectionChanged += (_, _) =>
-                {
-                    overrideMap[(cap.Sheet, cap.Row)] = ReadPayrollType(combo);
-                };
-                rowPanel.Children.Add(combo);
+                previewError = ex.Message;
             }
 
-            list.Children.Add(new Border
+            var list = new StackPanel { Spacing = 8 };
+            list.Children.Add(new TextBlock
             {
-                Background = UiHelpers.Brush(p.Feed),
-                BorderBrush = UiHelpers.Brush(p.Line),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Child = rowPanel
+                Text = $"目标结算月：{currentMonth} · 工作簿：{file.Name}（系统已自动按原始作品归属日常或补录计件）",
+                FontSize = 12,
+                Foreground = UiHelpers.Brush(p.Sub),
+                TextWrapping = TextWrapping.Wrap
             });
+
+            if (!string.IsNullOrWhiteSpace(previewError) || rows == null)
+            {
+                var errBox = new StackPanel { Spacing = 4, Padding = new Thickness(12, 10, 12, 10) };
+                errBox.Children.Add(new TextBlock { Text = "预检未通过，请按以下明细修正 Excel 后重新选择：", FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Bad) });
+                foreach (var line in (previewError ?? "未知错误").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                    errBox.Children.Add(new TextBlock { Text = line.Trim(), FontSize = 12, Foreground = UiHelpers.Brush(p.Fg), TextWrapping = TextWrapping.Wrap });
+                list.Children.Add(new Border
+                {
+                    Background = UiHelpers.Brush(p.BadBg),
+                    BorderBrush = UiHelpers.Brush(p.Bad),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Child = errBox
+                });
+
+                var errDlg = YongboDialog.Create(p, xamlRoot, $"出错表预检失败 ({currentMonth})", list, DialogSize.Wide,
+                    primaryText: "重新选择 Excel", closeText: "关闭", icon: "warn");
+                if (await YongboDialog.ShowAsync(errDlg) == ContentDialogResult.Primary)
+                    continue;
+                return;
+            }
+
+            var blockingCount = rows.Count(r => r.Blocking);
+            var matchedNormal = rows.Count(r => !r.Blocking && r.MatchStatus == "matched" && r.PayrollRowType == "normal_piecework");
+            var matchedSupp = rows.Count(r => !r.Blocking && r.MatchStatus == "matched" && r.PayrollRowType == "supplement_piecework");
+            var unmatchedCount = rows.Count(r => !r.Blocking && r.MatchStatus != "matched");
+
+            list.Children.Add(new TextBlock
+            {
+                Text = $"共 {rows.Count} 行 · 日常计件 {matchedNormal} 行 · 补录计件 {matchedSupp} 行 · 未计入 {unmatchedCount} 行 · 阻断错误 {blockingCount} 行",
+                FontWeight = FontWeights.SemiBold,
+                Foreground = blockingCount > 0 ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Fg),
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            if (blockingCount > 0)
+            {
+                list.Children.Add(new Border
+                {
+                    Background = UiHelpers.Brush(p.BadBg),
+                    BorderBrush = UiHelpers.Brush(p.Bad),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Child = new TextBlock
+                    {
+                        Text = $"有 {blockingCount} 行未通过校对，请按下方原因修正 Excel 后点击「重新选择 Excel」替换重检。",
+                        FontSize = 12,
+                        Foreground = UiHelpers.Brush(p.Bad),
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                });
+            }
+
+            // 优先展示阻断与需关注行
+            var orderedRows = rows.OrderByDescending(r => r.Blocking).ThenBy(r => r.MatchStatus == "matched" ? 1 : 0).Take(80).ToList();
+            foreach (var r in orderedRows)
+            {
+                var payrollLabel = r.MatchStatus != "matched"
+                    ? "—"
+                    : (r.PayrollRowType == "supplement_piecework" ? "补录计件" : (r.PayrollRowType == "normal_piecework" ? "日常计件" : "待核对"));
+                var rowPanel = new StackPanel { Spacing = 3, Padding = new Thickness(10, 8, 10, 8) };
+                rowPanel.Children.Add(new TextBlock
+                {
+                    Text = $"Sheet {r.Sheet} 第 {r.Row} 行 · {r.PayeeName} · 分类 {r.DifficultyClass} · 出错 {r.ErrorCount} 次 · 归属：{payrollLabel} · 状态：{r.MatchStatus}",
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = r.Blocking ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Fg),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                if (!string.IsNullOrWhiteSpace(r.OrderNo) || !string.IsNullOrWhiteSpace(r.FileName))
+                    rowPanel.Children.Add(new TextBlock { Text = $"线索：单号 {r.OrderNo}  文件 {r.FileName}", FontSize = 11.5, Foreground = UiHelpers.Brush(p.Muted), TextWrapping = TextWrapping.Wrap });
+                if (!string.IsNullOrWhiteSpace(r.Message))
+                    rowPanel.Children.Add(new TextBlock { Text = r.Message, FontSize = 11.5, Foreground = r.Blocking ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Sub), TextWrapping = TextWrapping.Wrap });
+
+                list.Children.Add(new Border
+                {
+                    Background = UiHelpers.Brush(p.Feed),
+                    BorderBrush = r.Blocking ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Line),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Child = rowPanel
+                });
+            }
+
+            var dlg = YongboDialog.Create(p, xamlRoot, $"出错表预检与正式导入 ({currentMonth})", list, DialogSize.Wide,
+                primaryText: blockingCount > 0 ? "重新选择 Excel" : "确认导入",
+                secondaryText: blockingCount > 0 ? null : "重新选择 Excel",
+                closeText: "关闭",
+                icon: blockingCount > 0 ? "warn" : "upload");
+            var res = await YongboDialog.ShowAsync(dlg);
+
+            if ((blockingCount > 0 && res == ContentDialogResult.Primary)
+                || (blockingCount == 0 && res == ContentDialogResult.Secondary))
+            {
+                continue;
+            }
+            if (blockingCount > 0 || res != ContentDialogResult.Primary)
+                return;
+
+            try
+            {
+                var batch = await store.Api.WorkbenchSettlement.ImportErrorExcelAsync(currentMonth, file.Name, bytes);
+                store.ShowToast($"出错表导入完成！批次 {batch?.ImportNo}（匹配 {batch?.MatchedRows ?? 0}/{batch?.TotalRows ?? 0} 行）", "checkmark");
+                _ = store.RefreshActiveSettlementTabAsync(force: true);
+                return;
+            }
+            catch (Exception ex)
+            {
+                store.ShowToast($"正式导入失败：{ex.Message}", "warn");
+                return;
+            }
         }
-
-        var dlg = YongboDialog.Create(p, xamlRoot, $"出错表预检与正式导入 ({businessMonth})", list, DialogSize.Wide,
-            primaryText: blockingCount > 0 ? null : "确认导入", closeText: "关闭", icon: "upload");
-        if (await YongboDialog.ShowAsync(dlg) != ContentDialogResult.Primary) return;
-
-        var overrides = overrideMap.Select(kv => new QualityImportRowOverrideDto
-        {
-            Sheet = kv.Key.Sheet,
-            Row = kv.Key.Row,
-            PayrollRowType = kv.Value
-        }).ToList();
-
-        try
-        {
-            var batch = await store.Api.WorkbenchSettlement.ImportErrorExcelAsync(businessMonth, file.Name, bytes, overrides);
-            store.ShowToast($"出错表导入完成！批次 {batch?.ImportNo}（匹配 {batch?.MatchedRows ?? 0}/{batch?.TotalRows ?? 0} 行）", "checkmark");
-            _ = store.RefreshActiveSettlementTabAsync(force: true);
-        }
-        catch (Exception ex) { store.ShowToast($"正式导入失败：{ex.Message}", "warn"); }
     }
 
     // =========================================================================
@@ -518,42 +576,75 @@ public static class SettlementWorkbenchDialogs
     // 5 类计价规则：单价矩阵 / 难度等级 / 扣款规则 / 福利补贴 / 促销加价券
     // =========================================================================
 
-    public static async Task ShowCreateOrSupersedePriceMatrixDialogAsync(WorkspaceStore store, XamlRoot xamlRoot, PriceMatrixRowDto? supersedeFrom = null)
+    public static async Task ShowCreateOrSupersedePriceMatrixDialogAsync(
+        WorkspaceStore store,
+        XamlRoot xamlRoot,
+        PriceMatrixRowDto? supersedeFrom = null,
+        PriceMatrixRowDto? copyFrom = null)
     {
         var p = store.Settings.CurrentPalette;
-        var wtCombo = BuildWorkerTypeCombo(supersedeFrom?.WorkerType);
-        var gradeBox = new TextBox { Header = "职级", Text = supersedeFrom?.JobGrade ?? "P1", PlaceholderText = "如 P1 / P2 / 高级" };
-        var diffBox = new TextBox { Header = "难度等级", Text = supersedeFrom?.DifficultyClass ?? "A", PlaceholderText = "如 A / B / C" };
-        var priceBox = new TextBox { Header = "单价（元/件）", Text = supersedeFrom?.UnitPrice.ToString("F2") ?? "10.00" };
+        var seed = supersedeFrom ?? copyFrom;
+        var isCopy = copyFrom != null && supersedeFrom == null;
+        var wtCombo = BuildWorkerTypeCombo(seed?.WorkerType);
+        var gradeBox = new TextBox { Header = "职级", Text = seed?.JobGrade ?? "P1", PlaceholderText = "如 P1 / P2 / 高级" };
+        var diffBox = new TextBox { Header = "难度等级", Text = seed?.DifficultyClass ?? "A", PlaceholderText = "如 A / B / C" };
+        var priceBox = new TextBox { Header = "单价（元/件）", Text = seed?.UnitPrice.ToString("F2") ?? "10.00" };
         var fromPicker = UiHelpers.CreateDatePicker(DateTime.Now.ToString("yyyy-MM-dd"), p, header: "生效日期", defaultToToday: true);
-        var remarkBox = new TextBox { Header = "备注", Text = supersedeFrom?.Remark ?? "" };
+        var toPicker = UiHelpers.CreateDatePicker(seed?.EffectiveTo, p, header: "失效日期（可选，留空表示长期有效）", defaultToToday: false);
+        var remarkBox = new TextBox { Header = "备注", Text = seed?.Remark ?? "" };
 
         var body = new StackPanel { Spacing = 8 };
         if (supersedeFrom != null)
             body.Children.Add(new TextBlock { Text = $"将生成新版本替代规则 #{supersedeFrom.Id}（原单价 ¥{supersedeFrom.UnitPrice:F2}），保留历史结算审计链。", Foreground = UiHelpers.Brush(p.Sub), TextWrapping = TextWrapping.Wrap });
+        else if (isCopy)
+            body.Children.Add(new TextBlock { Text = $"基于规则 #{copyFrom!.Id} 复制创建新单价规则：请更改人员类型、职级或难度等级（不可与原规则目标完全相同）。", Foreground = UiHelpers.Brush(p.AccentFg), TextWrapping = TextWrapping.Wrap });
         body.Children.Add(wtCombo);
         body.Children.Add(gradeBox);
         body.Children.Add(diffBox);
         body.Children.Add(priceBox);
         body.Children.Add(fromPicker);
+        body.Children.Add(toPicker);
         body.Children.Add(remarkBox);
 
-        var dlg = YongboDialog.Create(p, xamlRoot, supersedeFrom == null ? "新建单价矩阵规则" : $"版本替代单价规则 #{supersedeFrom.Id}", body, DialogSize.Standard, primaryText: "保存生效", closeText: "取消", icon: "coin");
+        var dlgTitle = supersedeFrom != null
+            ? $"版本替代单价规则 #{supersedeFrom.Id}"
+            : (isCopy ? $"复制单价规则 #{copyFrom!.Id} 到新目标" : "新建单价矩阵规则");
+        var dlg = YongboDialog.Create(p, xamlRoot, dlgTitle, body, DialogSize.Standard, primaryText: "保存生效", closeText: "取消", icon: "coin");
         if (await YongboDialog.ShowAsync(dlg) != ContentDialogResult.Primary) return;
 
-        if (!decimal.TryParse(priceBox.Text.Trim(), out var unitPrice))
+        var wt = ReadWorkerType(wtCombo);
+        var grade = gradeBox.Text.Trim();
+        var diff = diffBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(grade) || string.IsNullOrWhiteSpace(diff) || !decimal.TryParse(priceBox.Text.Trim(), out var unitPrice) || unitPrice < 0)
         {
-            store.ShowToast("请输入有效单价", "warn");
+            store.ShowToast("请完整填写职级、难度等级与有效单价", "warn");
+            return;
+        }
+        if (isCopy
+            && string.Equals(wt, copyFrom!.WorkerType, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(grade, copyFrom.JobGrade, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(diff, copyFrom.DifficultyClass, StringComparison.OrdinalIgnoreCase))
+        {
+            store.ShowToast("复制规则时请更改人员类型、职级或难度等级，再保存新增", "warn");
+            return;
+        }
+
+        var effectiveFrom = UiHelpers.ReadDateString(fromPicker, DateTime.Now.ToString("yyyy-MM-dd"));
+        var effectiveTo = UiHelpers.ReadDateString(toPicker, "");
+        if (!string.IsNullOrWhiteSpace(effectiveTo) && string.CompareOrdinal(effectiveTo, effectiveFrom) < 0)
+        {
+            store.ShowToast("失效日期不能早于生效日期", "warn");
             return;
         }
 
         var payload = new
         {
-            worker_type = ReadWorkerType(wtCombo),
-            job_grade = gradeBox.Text.Trim(),
-            difficulty_class = diffBox.Text.Trim(),
+            worker_type = wt,
+            job_grade = grade,
+            difficulty_class = diff,
             unit_price = unitPrice,
-            effective_from = UiHelpers.ReadDateString(fromPicker, DateTime.Now.ToString("yyyy-MM-dd")),
+            effective_from = effectiveFrom,
+            effective_to = string.IsNullOrWhiteSpace(effectiveTo) ? null : effectiveTo,
             remark = remarkBox.Text.Trim()
         };
 
@@ -563,7 +654,7 @@ public static class SettlementWorkbenchDialogs
                 await store.Api.WorkbenchPricing.CreatePriceMatrixAsync(payload);
             else
                 await store.Api.WorkbenchPricing.SupersedePriceMatrixAsync(supersedeFrom.Id, payload);
-            store.ShowToast("单价规则已保存", "checkmark");
+            store.ShowToast(isCopy ? "已复制并创建新单价规则" : "单价规则已保存", "checkmark");
             _ = store.RefreshActiveSettlementTabAsync(force: true);
         }
         catch (Exception ex) { store.ShowToast($"保存单价规则失败：{ex.Message}", "warn"); }
