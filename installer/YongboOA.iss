@@ -7,8 +7,9 @@
 ;   3. 完整 Windows 注册表安装机制：Add/Remove Programs、Software\YongboTech\YongboOA
 ;      元数据、App Paths（支持 Win+R 输入 YongboOA）、开机自启项；
 ;   4. 自定义快捷方式选项：桌面快捷方式、开始菜单快捷方式、开机静默自启；
-;   5. 定制「等待安装步骤」页面：5 阶段实时可视化进度看板 + 优雅关闭旧进程防锁死；
-;   6. 支持静默热更新参数（/SILENT /DIR="..." /AUTOUPGRADE=1），升级完毕自动启动新版。
+;   5. 定制「等待安装步骤」页面：5 阶段实时可视化进度看板；
+;   6. 零启发式风险退出协议：通过 Windows 原生命名事件 + Restart Manager 温和关闭旧进程，
+;      绝不调用 taskkill/cmd；支持 Microsoft Azure Trusted Signing 自动签名安装器与卸载器。
 ; =============================================================================
 
 #ifndef AppVersion
@@ -82,13 +83,20 @@ SetupIconFile=..\src\YongboOA.App\Assets\app.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
 
-; 优雅检测与自动关闭旧进程（含托盘常驻进程），防止升级/卸载文件占用
-; 注意：不启用会硬阻断静默热更新的 AppMutex，改由 Pascal Script 在 PrepareToInstall / InitializeSetup 中等待并优雅关闭旧进程
-CloseApplications=force
+; Windows 原生 Restart Manager 温和关闭旧进程，绝不调用 taskkill.exe
+CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 
-; 极致 LZMA2 压缩（大幅缩小安装包与热更新下载体积）
+; 代码签名集成（当 release.ps1 传入 /DSignEnabled=1 及 /S yongbosign=... 时，自动签名 Setup.exe 与 unins000.exe）
+#ifdef SignEnabled
+SignTool=yongbosign $f
+SignToolRetryCount=3
+SignToolRetryDelay=1500
+SignedUninstaller=yes
+#endif
+
+; 极致 LZMA2 压缩
 Compression=lzma2/max
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
@@ -106,7 +114,7 @@ Name: "autostart"; Description: "{cm:AutoStartProgram,{#AppName}}"; GroupDescrip
 
 [InstallDelete]
 ; 每次大改版或覆盖升级前清理旧版应用二进制与资源目录，避免跨大版本残留 DLL/资源冲突
-; 注意：用户数据位于 %LocalAppData%\YongboOA，与默认安装目录 {autopf}\YongboOA 完全物理隔离，绝不误删
+; 用户数据位于 %LocalAppData%\YongboOA，与安装目录完全隔离，绝不误删
 Type: filesandordirs; Name: "{app}\Assets"
 Type: filesandordirs; Name: "{app}\runtimes"
 Type: filesandordirs; Name: "{app}\zh-Hans"
@@ -122,14 +130,12 @@ Type: files; Name: "{app}\{#AppExeName}"
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-; 桌面快捷方式（可选，默认勾选）
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; Comment: "启动永箔工作台"; Tasks: desktopicon
-; 开始菜单快捷方式（可选，默认勾选）
 Name: "{autoprograms}\{#AppName}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; Comment: "启动永箔工作台"; Tasks: startmenuicon
 Name: "{autoprograms}\{#AppName}\卸载 {#AppName}"; Filename: "{uninstallexe}"; Comment: "卸载永箔工作台"; Tasks: startmenuicon
 
 [Registry]
-; 1. 永箔工作台专属安装元数据（供热更新器与未来大改版安装器毫秒级识别目录与模式）
+; 1. 永箔工作台专属安装元数据
 Root: HKA; Subkey: "{#RegMetaKey}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "{#RegMetaKey}"; ValueType: string; ValueName: "ExePath"; ValueData: "{app}\{#AppExeName}"
 Root: HKA; Subkey: "{#RegMetaKey}"; ValueType: string; ValueName: "Version"; ValueData: "{#AppVersion}"
@@ -138,7 +144,7 @@ Root: HKA; Subkey: "{#RegMetaKey}"; ValueType: string; ValueName: "Channel"; Val
 Root: HKA; Subkey: "{#RegMetaKey}"; ValueType: string; ValueName: "InstallerType"; ValueData: "inno"
 Root: HKA; Subkey: "{#RegMetaKey}"; ValueType: string; ValueName: "InstalledAt"; ValueData: "{code:GetInstallTimestamp}"
 
-; 2. Windows App Paths 集成（支持 Win+R 直接输入 YongboOA 启动，以及系统 Shell 查找）
+; 2. Windows App Paths 集成（支持 Win+R 输入 YongboOA 启动）
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppExeName}"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExeName}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppExeName}"; ValueType: string; ValueName: "Path"; ValueData: "{app}"
 
@@ -152,6 +158,19 @@ Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; F
 Filename: "{app}\{#AppExeName}"; Flags: nowait skipifnotsilent runasoriginaluser; Check: IsAutoUpgrade
 
 [Code]
+const
+  EVENT_MODIFY_STATE = $0002;
+  SYNCHRONIZE = $00100000;
+
+function OpenEventW(dwDesiredAccess: DWORD; bInheritHandle: BOOL; lpName: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(hEvent: THandle): BOOL;
+  external 'SetEvent@kernel32.dll stdcall';
+function OpenMutexW(dwDesiredAccess: DWORD; bInheritHandle: BOOL; lpName: String): THandle;
+  external 'OpenMutexW@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
 var
   StepPanel: TPanel;
   StepTitleLabel: TNewStaticText;
@@ -169,21 +188,48 @@ begin
   Result := ExpandConstant('{param:AUTOUPGRADE|0}') = '1';
 end;
 
-procedure ForceCloseRunningApp;
+function IsAppMutexActive: Boolean;
 var
-  ResultCode: Integer;
+  H: THandle;
 begin
-  // 托盘常驻进程在收到 WM_CLOSE 时可能隐藏而非退出，安装/覆盖前确保旧进程彻底释放文件句柄
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExeName} /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(450);
+  H := OpenMutexW(SYNCHRONIZE, False, 'Local\YongboOA_SingleInstance_Mutex');
+  if H <> 0 then
+  begin
+    CloseHandle(H);
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
+procedure RequestGracefulAppExit;
+var
+  Evt: THandle;
+  WaitLoops: Integer;
+begin
+  // 通过 Windows 原生命名内核事件通知运行中的永箔工作台主动退出并释放文件句柄，全程零子进程调用
+  Evt := OpenEventW(EVENT_MODIFY_STATE, False, 'Local\YongboOA_GracefulExit_Event');
+  if Evt <> 0 then
+  begin
+    SetEvent(Evt);
+    CloseHandle(Evt);
+  end;
+
+  WaitLoops := 0;
+  while IsAppMutexActive and (WaitLoops < 25) do
+  begin
+    Sleep(150);
+    WaitLoops := WaitLoops + 1;
+  end;
+  Sleep(250);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if WizardSilent or IsAutoUpgrade then
-    Sleep(900);
-  ForceCloseRunningApp;
+    Sleep(600);
+  RequestGracefulAppExit;
 end;
 
 procedure UpdateStepBoard(ActiveIdx: Integer; HintText: String);
@@ -205,19 +251,19 @@ begin
       if I < ActiveIdx then
       begin
         StepLabels[I].Caption := '✓  ' + BaseTexts[I];
-        StepLabels[I].Font.Color := $002E7D32; // 深绿：已完成
+        StepLabels[I].Font.Color := $002E7D32;
         StepLabels[I].Font.Style := [];
       end
       else if I = ActiveIdx then
       begin
         StepLabels[I].Caption := '▶  ' + BaseTexts[I];
-        StepLabels[I].Font.Color := $00382DD9; // 品牌绯红（BGR）：进行中
+        StepLabels[I].Font.Color := $00382DD9;
         StepLabels[I].Font.Style := [fsBold];
       end
       else
       begin
         StepLabels[I].Caption := '○  ' + BaseTexts[I];
-        StepLabels[I].Font.Color := $00777777; // 柔和灰：待执行
+        StepLabels[I].Font.Color := $00777777;
         StepLabels[I].Font.Style := [];
       end;
     end;
@@ -233,7 +279,6 @@ var
 begin
   CurrentStepIndex := 0;
 
-  // 在「正在安装」等待页面（wpInstalling）原生嵌入 5 阶段可视化安装步骤看板
   StepPanel := TPanel.Create(WizardForm.InstallingPage);
   StepPanel.Parent := WizardForm.InstallingPage;
   StepPanel.Left := 0;
@@ -280,14 +325,13 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
   begin
-    UpdateStepBoard(0, '正在检测运行中的永箔工作台并安全关闭...');
-    ForceCloseRunningApp;
+    UpdateStepBoard(0, '正在检测运行中的永箔工作台并通知优雅退出...');
+    RequestGracefulAppExit;
     UpdateStepBoard(1, '正在解压并写入永箔工作台核心组件到目标目录...');
   end
   else if CurStep = ssPostInstall then
   begin
     UpdateStepBoard(3, '正在创建您勾选的桌面与开始菜单快捷方式...');
-    // 如果本次取消勾选开机自启，则清理旧的开机启动项
     if not WizardIsTaskSelected('autostart') then
       RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AppNameEn}');
     UpdateStepBoard(4, '全部组件、注册表与快捷方式已配置完毕！');
@@ -325,6 +369,6 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
-    ForceCloseRunningApp;
+    RequestGracefulAppExit;
   end;
 end;

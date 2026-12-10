@@ -28,6 +28,7 @@ param(
     [string]$SilentArgs = "",
     [switch]$AllowDowngrade,
     [switch]$PublishDirectLink,
+    [switch]$RequireSigning,
     [switch]$SkipTests,
     [switch]$SkipUpload,
     [switch]$BumpPatch,
@@ -120,7 +121,27 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败" }
 # 清理发布目录中不需打入安装包的 .pdb 调试符号以进一步压缩体积
 Get-ChildItem -Path $PublishDir -Filter "*.pdb" -Recurse -File | Remove-Item -Force -ErrorAction SilentlyContinue
 
-# 4. 使用 Inno Setup 6 编译精装 Windows 安装向导（自定义目录 / 快捷方式 / 注册表 / 5步安装等待页）
+# 4. 代码签名探测（Microsoft Azure Trusted Signing / Cert Store / PFX）与 Inno Setup 6 编译
+$SigningEnvPath = Join-Path $env:USERPROFILE ".yongbooa-release\signing.env"
+$SignScriptPath = Join-Path $PSScriptRoot "sign-binary.ps1"
+$SigningActive = Test-Path $SigningEnvPath
+if ($RequireSigning -and -not $SigningActive) {
+    throw "已开启 -RequireSigning，但未找到代码签名配置：$SigningEnvPath（请先运行 .\scripts\setup-trusted-signing.ps1 并配置 Azure Trusted Signing）"
+}
+
+if ($SigningActive) {
+    Write-Host "==> 检测到代码签名配置 ($SigningEnvPath)，正在签名应用主程序与核心程序集..." -ForegroundColor Cyan
+    foreach ($binName in @("YongboOA.exe", "YongboOA.Core.dll")) {
+        $binPath = Join-Path $PublishDir $binName
+        if (Test-Path $binPath) {
+            & $SignScriptPath -FilePath $binPath -ConfigPath $SigningEnvPath
+            if ($LASTEXITCODE -ne 0) { throw "代码签名失败：$binName" }
+        }
+    }
+} else {
+    Write-Warning "未配置 $SigningEnvPath，本次产物将不含 Windows Authenticode 数字签名（在开启智能应用控制 SAC 的 Win11 上会被拦截；开通 Azure Trusted Signing 后复制模板为 signing.env 即可自动全链路签名）。"
+}
+
 $IssPath = Join-Path $RepoRoot "installer\YongboOA.iss"
 if (-not (Test-Path $IssPath)) { throw "缺少 Inno Setup 安装脚本：$IssPath" }
 
@@ -129,15 +150,30 @@ $ExpectedSetupPath = Join-Path $ReleaseDir $ExpectedSetupName
 if (Test-Path $ExpectedSetupPath) { Remove-Item -Force $ExpectedSetupPath }
 
 Write-Host "==> 使用 Inno Setup 6 编译精装安装向导 ($ExpectedSetupName)..." -ForegroundColor Cyan
-& $IsccPath `
-    "/DAppVersion=$Version" `
-    "/DAppBuild=$Build" `
-    "/DAppRid=$Rid" `
-    "/DPublishDir=$PublishDir" `
-    "/DOutputDirPath=$ReleaseDir" `
-    $IssPath
+$isccArgs = @(
+    "/DAppVersion=$Version",
+    "/DAppBuild=$Build",
+    "/DAppRid=$Rid",
+    "/DPublishDir=$PublishDir",
+    "/DOutputDirPath=$ReleaseDir"
+)
+if ($SigningActive) {
+    $isccArgs += "/DSignEnabled=1"
+    $isccArgs += "/Syongbosign=powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$SignScriptPath`" -ConfigPath `"$SigningEnvPath`" -FilePath `$f"
+}
+$isccArgs += $IssPath
+
+& $IsccPath @isccArgs
 if ($LASTEXITCODE -ne 0) { throw "ISCC 编译精装安装器失败" }
 if (-not (Test-Path $ExpectedSetupPath)) { throw "未找到编译产出的安装器：$ExpectedSetupPath" }
+
+if ($SigningActive) {
+    $setupSig = Get-AuthenticodeSignature $ExpectedSetupPath
+    if ($setupSig.Status -ne "Valid") {
+        throw "安装器数字签名校验未通过：Status=$($setupSig.Status) ($($setupSig.StatusMessage))"
+    }
+    Write-Host "==> 安装器 Authenticode 签名复验通过：$($setupSig.SignerCertificate.Subject)" -ForegroundColor Green
+}
 
 $PrimaryArtifact = Get-Item $ExpectedSetupPath
 $SizeMb = [Math]::Round($PrimaryArtifact.Length / 1MB, 2)

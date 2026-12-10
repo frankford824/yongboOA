@@ -111,6 +111,13 @@ public sealed partial class MainWindow : Window
             try { _tray?.Dispose(); } catch { }
             try { _badge?.Dispose(); } catch { }
         };
+        Program.ExternalExitRequested += () => UiDispatch.Enqueue(_dq, "App.ExternalExit", () =>
+        {
+            _forceExit = true;
+            try { _tray?.Dispose(); } catch { }
+            try { _badge?.Dispose(); } catch { }
+            Close();
+        });
 
         _tray = new SystemTrayHelper(
             Win32WindowHelper.GetHwnd(this),
