@@ -574,6 +574,7 @@ public sealed class DashboardClient
         string? shopId = null,
         string? sku = null,
         string? product = null,
+        int offset = 0,
         CancellationToken ct = default)
     {
         var url = YongboHttpTransport.BuildQuery(
@@ -582,7 +583,8 @@ public sealed class DashboardClient
             ("to", toDate),
             ("shop_id", shopId),
             ("sku", sku),
-            ("product", product));
+            ("product", product),
+            ("offset", offset > 0 ? offset.ToString() : null));
 
         var resp = await _transport.SendJsonAsync<ApiDataEnvelope<OaOrderResultDto<OaOrderProductRowDto>>>(
             HttpMethod.Get, url, "/oa-api/orders/products", cancellationToken: ct).ConfigureAwait(false);

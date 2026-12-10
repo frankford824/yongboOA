@@ -72,6 +72,15 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
     private List<OaShopRecord> _shops = [];
     private List<OaOrderRecord> _orders = [];
     private List<OaLedgerShopRecord> _ledgerShops = [];
+    private List<OaReconListingRecord> _reconListings = [];
+    private readonly ConcurrentDictionary<string, (List<OaLedgerShopRecord> Rows, DateTimeOffset At)> _reconShopCache = new();
+    private readonly ConcurrentDictionary<string, (List<OaReconListingRecord> Rows, DateTimeOffset At)> _reconListingCache = new();
+    public bool IsReconLoading { get; private set; }
+    public string ReconDimension { get; private set; } = "shop"; // "shop" | "listing"
+    public string ReconListingQuery { get; set; } = "";
+    public string ReconListingSort { get; private set; } = "sales"; // "sales" | "gross" | "margin" | "missing"
+    public string? SelectedReconListingKey { get; private set; }
+    public IReadOnlyList<OaReconListingRecord> ReconListings => _reconListings;
     private List<OaProductRecord> _products = [];
     private List<OaRankingRecord> _rankings = [];
     private List<OaDataAlertRecord> _alerts = [];
@@ -706,6 +715,11 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         _shops = [];
         _orders = [];
         _ledgerShops = [];
+        _reconListings = [];
+        _reconShopCache.Clear();
+        _reconListingCache.Clear();
+        IsReconLoading = false;
+        SelectedReconListingKey = null;
         _products = [];
         _rankings = [];
         _alerts = [];
@@ -833,6 +847,35 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         ReconSelectionChanged?.Invoke();
     }
 
+    public void SelectReconListing(string key)
+    {
+        if (SelectedReconListingKey == key) return;
+        SelectedReconListingKey = key;
+        ReconSelectionChanged?.Invoke();
+    }
+
+    public void SetReconDimension(string dimension)
+    {
+        var next = dimension == "listing" ? "listing" : "shop";
+        if (ReconDimension == next) return;
+        ReconDimension = next;
+        ModuleDataChanged?.Invoke(OaModule.Recon);
+        _ = RefreshLiveReconAsync(force: false);
+    }
+
+    public void SetReconListingSort(string sort)
+    {
+        if (ReconListingSort == sort) return;
+        ReconListingSort = sort;
+        ReconSelectionChanged?.Invoke();
+    }
+
+    public void SetReconListingQuery(string query)
+    {
+        ReconListingQuery = (query ?? "").Trim();
+        ReconSelectionChanged?.Invoke();
+    }
+
     public void SetGoodsFilter(string filter)
     {
         if (GoodsFilter == filter) return;
@@ -879,7 +922,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         ReconBusinessMonth = normalized;
         _moduleLastLoaded.TryRemove(OaModule.Recon, out _);
         ModuleDataChanged?.Invoke(OaModule.Recon);
-        _ = RefreshLiveReconAsync(force: true);
+        _ = RefreshLiveReconAsync(force: false);
     }
 
     public void OpenMaterialLibraryForSku(string skuCode)
@@ -1089,31 +1132,119 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             SetModuleBanner(OaModule.Recon, new ModuleStatusBanner(ModuleAccessState.Restricted, "当前入口不支持对账台账", "请使用统一 OA 账号登录。"));
             return;
         }
-        if (!force && _moduleLoadingFlags.TryGetValue(OaModule.Recon, out var busy) && busy != 0) return;
 
         var gen = Interlocked.Increment(ref _reconLoadSeq);
-        _moduleLoadingFlags[OaModule.Recon] = 1;
         var month = ReconBusinessMonth;
+        var dimension = ReconDimension;
+        var shopScope = SelectedShopId ?? "";
+        var cacheKey = $"{month}|{shopScope}";
         var (from, to) = ResolveReconRange(month);
+
+        if (force)
+        {
+            _reconShopCache.TryRemove(cacheKey, out _);
+            _reconListingCache.TryRemove(cacheKey, out _);
+        }
+
+        // 命中 60 秒本地按月缓存 -> 0ms 秒切，无需等待
+        var now = DateTimeOffset.UtcNow;
+        if (!force && dimension == "shop" && _reconShopCache.TryGetValue(cacheKey, out var cachedShops) && (now - cachedShops.At) < TimeSpan.FromSeconds(60))
+        {
+            RunOnUi(() =>
+            {
+                IsReconLoading = false;
+                _ledgerShops = cachedShops.Rows;
+                if (SelectedReconShopId == null || !cachedShops.Rows.Any(x => x.ShopId == SelectedReconShopId))
+                    SelectedReconShopId = cachedShops.Rows.FirstOrDefault()?.ShopId;
+                _moduleBanners[OaModule.Recon] = cachedShops.Rows.Count == 0
+                    ? new ModuleStatusBanner(ModuleAccessState.Empty, $"{month} 暂无对账台账数据", $"查询区间 {from} ~ {to}。")
+                    : new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                ModuleDataChanged?.Invoke(OaModule.Recon);
+            });
+            return;
+        }
+        if (!force && dimension == "listing" && _reconListingCache.TryGetValue(cacheKey, out var cachedListings) && (now - cachedListings.At) < TimeSpan.FromSeconds(60))
+        {
+            RunOnUi(() =>
+            {
+                IsReconLoading = false;
+                _reconListings = cachedListings.Rows;
+                if (SelectedReconListingKey == null || !cachedListings.Rows.Any(x => x.Key == SelectedReconListingKey))
+                    SelectedReconListingKey = cachedListings.Rows.FirstOrDefault()?.Key;
+                _moduleBanners[OaModule.Recon] = cachedListings.Rows.Count == 0
+                    ? new ModuleStatusBanner(ModuleAccessState.Empty, $"{month} 暂无宝贝链接盈亏数据", $"查询区间 {from} ~ {to}。")
+                    : new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                ModuleDataChanged?.Invoke(OaModule.Recon);
+            });
+            return;
+        }
+
+        _moduleLoadingFlags[OaModule.Recon] = 1;
+        RunOnUi(() =>
+        {
+            IsReconLoading = true;
+            if (_moduleBanners.TryGetValue(OaModule.Recon, out var cur) && cur.State == ModuleAccessState.Error)
+                _moduleBanners[OaModule.Recon] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+            ReconSelectionChanged?.Invoke();
+        });
 
         try
         {
-            if (_ledgerShops.Count == 0)
-                SetModuleBanner(OaModule.Recon, new ModuleStatusBanner(ModuleAccessState.Loading, "正在加载店铺对账台账..."));
-
-            // 后端 /oa-api/orders/ledger 按科目行分页（每页 100 行，每家店约 22 个科目），循环拉全当月所有店铺避免截断
-            var allRows = new List<OaOrderLedgerRowDto>();
-            const int pageSize = 100;
-            const int maxPages = 30;
-            for (var page = 0; page < maxPages; page++)
+            if (dimension == "listing")
             {
-                var res = await Api.Dashboard.ListOrderLedgerAsync(from, to, SelectedShopId, offset: page * pageSize).ConfigureAwait(false);
-                if (gen != Volatile.Read(ref _reconLoadSeq)) return;
-                if (res.Rows is { Count: > 0 })
-                    allRows.AddRange(res.Rows);
-                if (!res.HasMore || res.Rows == null || res.Rows.Count < pageSize)
-                    break;
+                await LoadReconListingsCoreAsync(gen, month, from, to, cacheKey).ConfigureAwait(false);
+                return;
             }
+
+            // 并行启动：1) 当月订单核实成本汇总（用于补充 8 月以后 finance-win 尚未结转商品成本时的参考口径）；2) 财务台账首页
+            var summaryTask = SafeCallAsync(() => Api.Dashboard.GetOrderSummaryAsync(from, to, SelectedShopId));
+            var firstPage = await Api.Dashboard.ListOrderLedgerAsync(from, to, SelectedShopId, offset: 0).ConfigureAwait(false);
+            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+
+            var allRows = new List<OaOrderLedgerRowDto>();
+            if (firstPage.Rows is { Count: > 0 }) allRows.AddRange(firstPage.Rows);
+
+            const int pageSize = 100;
+            if (firstPage.HasMore && firstPage.Rows is { Count: >= pageSize })
+            {
+                // 4 路并发批拉剩余页，把 11 页耗时压缩到原来的 1/4
+                var offset = pageSize;
+                for (var batch = 0; batch < 7; batch++)
+                {
+                    var batchOffsets = Enumerable.Range(0, 4).Select(i => offset + i * pageSize).ToArray();
+                    var pageTasks = batchOffsets.Select(off => Api.Dashboard.ListOrderLedgerAsync(from, to, SelectedShopId, offset: off)).ToArray();
+                    var pages = await Task.WhenAll(pageTasks).ConfigureAwait(false);
+                    if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+
+                    var reachedEnd = false;
+                    foreach (var pRes in pages)
+                    {
+                        if (pRes.Rows is { Count: > 0 }) allRows.AddRange(pRes.Rows);
+                        if (!pRes.HasMore || pRes.Rows == null || pRes.Rows.Count < pageSize)
+                            reachedEnd = true;
+                    }
+                    if (reachedEnd) break;
+                    offset += 4 * pageSize;
+                }
+            }
+
+            var summaryRes = await summaryTask.ConfigureAwait(false);
+            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+
+            var summaryByShop = (summaryRes?.Rows ?? [])
+                .GroupBy(r => JsonStr(r.ShopId))
+                .ToDictionary(
+                    g => g.Key,
+                    g =>
+                    {
+                        var sales = g.Sum(x => JsonDec(x.ItemPayTotal));
+                        var verifiedSales = g.Sum(x => JsonDec(x.ItemPayVerifiedTotal));
+                        var cost = g.Sum(x => JsonDec(x.CostVerifiedTotal));
+                        var gross = g.Sum(x => JsonDec(x.VerifiedGross));
+                        var cov = sales > 0 ? Math.Round(verifiedSales / sales * 100m, 1) : 0m;
+                        return (Sales: sales, Cost: cost, Gross: gross, Coverage: cov);
+                    },
+                    StringComparer.Ordinal);
 
             var grouped = allRows
                 .GroupBy(r => (ShopId: JsonStr(r.ShopId), Period: r.Period ?? ""))
@@ -1143,6 +1274,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
 
                     var first = g.First();
                     var shopRec = _shops.FirstOrDefault(s => s.ShopId == g.Key.ShopId);
+                    var hasSum = summaryByShop.TryGetValue(g.Key.ShopId, out var ordSum);
                     return new OaLedgerShopRecord(
                         g.Key.ShopId,
                         shopRec?.ShopName ?? $"店铺 #{g.Key.ShopId}",
@@ -1154,17 +1286,25 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                         fulfillAndPromo,
                         goodsCost,
                         netProfit,
-                        lines);
+                        lines,
+                        hasSum ? ordSum.Sales : null,
+                        hasSum ? ordSum.Cost : null,
+                        hasSum ? ordSum.Gross : null,
+                        hasSum ? ordSum.Coverage : null);
                 })
                 .OrderByDescending(x => x.Period)
-                .ThenByDescending(x => x.Revenue ?? decimal.MinValue)
+                .ThenByDescending(x => x.Revenue ?? x.OrderSalesTotal ?? decimal.MinValue)
                 .ThenBy(x => x.ShopName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            if (_reconShopCache.Count >= 24) _reconShopCache.Clear();
+            _reconShopCache[cacheKey] = (grouped, DateTimeOffset.UtcNow);
             _moduleLastLoaded[OaModule.Recon] = DateTimeOffset.UtcNow;
 
             RunOnUi(() =>
             {
+                if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+                IsReconLoading = false;
                 _ledgerShops = grouped;
                 if (SelectedReconShopId == null || !grouped.Any(x => x.ShopId == SelectedReconShopId))
                     SelectedReconShopId = grouped.FirstOrDefault()?.ShopId;
@@ -1176,12 +1316,16 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         }
         catch (YongboApiException ex)
         {
+            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
             CrashLogger.Log("WorkspaceStore.RefreshLiveRecon", ex);
+            RunOnUi(() => IsReconLoading = false);
             SetModuleErrorBanner(OaModule.Recon, ex);
         }
         catch (Exception ex)
         {
+            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
             CrashLogger.Log("WorkspaceStore.RefreshLiveRecon", ex);
+            RunOnUi(() => IsReconLoading = false);
             SetModuleBanner(OaModule.Recon, new ModuleStatusBanner(ModuleAccessState.Error, "对账台账加载失败", FormatUserFriendlyError(ex)));
         }
         finally
@@ -1189,6 +1333,106 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             if (gen == Volatile.Read(ref _reconLoadSeq))
                 _moduleLoadingFlags[OaModule.Recon] = 0;
         }
+    }
+
+    private async Task LoadReconListingsCoreAsync(long gen, string month, string from, string to, string cacheKey)
+    {
+        // 拉取当月前 500 条高销售额 店铺×宝贝链接×SKU 盈亏明细（4 并发翻页）
+        var first = await Api.Dashboard.ListOrderProductsAsync(from, to, SelectedShopId, offset: 0).ConfigureAwait(false);
+        if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+
+        var rows = new List<OaOrderProductRowDto>();
+        if (first.Rows is { Count: > 0 }) rows.AddRange(first.Rows);
+
+        const int pageSize = 100;
+        if (first.HasMore && first.Rows is { Count: >= pageSize })
+        {
+            var nextOffsets = new[] { 100, 200, 300, 400 };
+            var tasks = nextOffsets.Select(off => Api.Dashboard.ListOrderProductsAsync(from, to, SelectedShopId, offset: off)).ToArray();
+            var pages = await Task.WhenAll(tasks).ConfigureAwait(false);
+            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+            foreach (var pRes in pages)
+            {
+                if (pRes.Rows is { Count: > 0 }) rows.AddRange(pRes.Rows);
+                if (!pRes.HasMore || pRes.Rows == null || pRes.Rows.Count < pageSize) break;
+            }
+        }
+
+        var grouped = rows
+            .GroupBy(r =>
+            {
+                var sid = JsonStr(r.ShopId);
+                var itemId = JsonStr(r.ShopItemId);
+                if (string.IsNullOrWhiteSpace(itemId)) itemId = string.IsNullOrWhiteSpace(r.Sku) ? "未关联链接" : r.Sku!;
+                return (ShopId: sid, ItemId: itemId);
+            })
+            .Select(g =>
+            {
+                var skuLines = g.Select(x =>
+                {
+                    var sales = JsonDec(x.ItemPayTotal);
+                    var verSales = JsonDec(x.ItemPayVerifiedTotal);
+                    var cost = JsonDec(x.CostVerifiedTotal);
+                    var gross = JsonDec(x.VerifiedGross);
+                    var cov = sales > 0 ? Math.Round(verSales / sales * 100m, 1) : 0m;
+                    return new OaReconListingSkuLine(
+                        x.Sku ?? "",
+                        string.IsNullOrWhiteSpace(x.ProductName) ? (x.Sku ?? g.Key.ItemId) : x.ProductName!,
+                        JsonLong(x.Quantity),
+                        sales,
+                        verSales,
+                        cost,
+                        gross,
+                        cov,
+                        JsonLong(x.MissingCostLines));
+                }).OrderByDescending(s => s.SalesTotal).ToList();
+
+                var totSales = skuLines.Sum(s => s.SalesTotal);
+                var totVerSales = skuLines.Sum(s => s.VerifiedSalesTotal);
+                var totCost = skuLines.Sum(s => s.VerifiedCost);
+                var totGross = skuLines.Sum(s => s.VerifiedGross);
+                var totQty = skuLines.Sum(s => s.Quantity);
+                var totMissing = skuLines.Sum(s => s.MissingCostLines);
+                var covPct = totSales > 0 ? Math.Round(totVerSales / totSales * 100m, 1) : 0m;
+                var shopRec = _shops.FirstOrDefault(s => s.ShopId == g.Key.ShopId);
+                var bestName = skuLines.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.ProductName))?.ProductName ?? g.Key.ItemId;
+                var key = $"{g.Key.ShopId}|{g.Key.ItemId}";
+
+                return new OaReconListingRecord(
+                    key,
+                    g.Key.ShopId,
+                    shopRec?.ShopName ?? $"店铺 #{g.Key.ShopId}",
+                    shopRec?.Platform ?? "平台",
+                    g.Key.ItemId,
+                    bestName,
+                    totQty,
+                    totSales,
+                    totVerSales,
+                    totCost,
+                    totGross,
+                    covPct,
+                    totMissing,
+                    skuLines);
+            })
+            .OrderByDescending(x => x.SalesTotal)
+            .ToList();
+
+        if (_reconListingCache.Count >= 24) _reconListingCache.Clear();
+        _reconListingCache[cacheKey] = (grouped, DateTimeOffset.UtcNow);
+        _moduleLastLoaded[OaModule.Recon] = DateTimeOffset.UtcNow;
+
+        RunOnUi(() =>
+        {
+            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
+            IsReconLoading = false;
+            _reconListings = grouped;
+            if (SelectedReconListingKey == null || !grouped.Any(x => x.Key == SelectedReconListingKey))
+                SelectedReconListingKey = grouped.FirstOrDefault()?.Key;
+            _moduleBanners[OaModule.Recon] = grouped.Count == 0
+                ? new ModuleStatusBanner(ModuleAccessState.Empty, $"{month} 暂无宝贝链接盈亏数据", $"查询区间 {from} ~ {to}。")
+                : new ModuleStatusBanner(ModuleAccessState.Ready, "");
+            ModuleDataChanged?.Invoke(OaModule.Recon);
+        });
     }
 
     private static (string From, string To) ResolveReconRange(string businessMonth)

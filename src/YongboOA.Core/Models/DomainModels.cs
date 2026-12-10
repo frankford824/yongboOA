@@ -201,7 +201,38 @@ public sealed record OaLedgerShopRecord(
     decimal? FulfillmentAndPromo,
     decimal? GoodsCost,
     decimal? NetProfit,
-    IReadOnlyList<OaLedgerLine> Lines);
+    IReadOnlyList<OaLedgerLine> Lines,
+    decimal? OrderSalesTotal = null,
+    decimal? OrderVerifiedCost = null,
+    decimal? OrderVerifiedGross = null,
+    decimal? OrderCostCoverage = null);
+
+public sealed record OaReconListingSkuLine(
+    string Sku,
+    string ProductName,
+    long Quantity,
+    decimal SalesTotal,
+    decimal VerifiedSalesTotal,
+    decimal VerifiedCost,
+    decimal VerifiedGross,
+    decimal CostCoverage,
+    long MissingCostLines);
+
+public sealed record OaReconListingRecord(
+    string Key,
+    string ShopId,
+    string ShopName,
+    string Platform,
+    string ShopItemId,
+    string ProductName,
+    long Quantity,
+    decimal SalesTotal,
+    decimal VerifiedSalesTotal,
+    decimal VerifiedCost,
+    decimal VerifiedGross,
+    decimal CostCoverage,
+    long MissingCostLines,
+    IReadOnlyList<OaReconListingSkuLine> Skus);
 
 public sealed record OaProductRecord(
     string Sku,
