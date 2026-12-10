@@ -26,8 +26,27 @@ public sealed record ApiErrorInfo(
     string Method,
     string PathTemplate,
     IReadOnlyList<ApiValidationViolation> Violations,
-    TimeSpan? RetryAfter = null
-);
+    TimeSpan? RetryAfter = null,
+    string? DetailsJson = null
+)
+{
+    public long? TryGetDetailInt64(string propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(DetailsJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(DetailsJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty(propertyName, out var prop))
+            {
+                if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out var n)) return n;
+                if (prop.ValueKind == JsonValueKind.String && long.TryParse(prop.GetString(), out var s)) return s;
+            }
+        }
+        catch { }
+        return null;
+    }
+}
 
 /// <summary>统一的永箔后端 API 异常（兼容主站 ErrorResponse、OA v2 StandardError 与旧版字符串错误）。</summary>
 public sealed class YongboApiException : Exception
@@ -89,6 +108,7 @@ public sealed class YongboApiException : Exception
         var message = "";
         var traceId = headerTraceId?.Trim() ?? "";
         var violations = new List<ApiValidationViolation>();
+        string? detailsJson = null;
 
         if (!string.IsNullOrWhiteSpace(rawBody))
         {
@@ -109,6 +129,8 @@ public sealed class YongboApiException : Exception
                                 message = m.GetString() ?? "";
                             if (errProp.TryGetProperty("trace_id", out var t) && t.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(traceId))
                                 traceId = t.GetString() ?? "";
+                            if (errProp.TryGetProperty("details", out var det) && det.ValueKind != JsonValueKind.Null && det.ValueKind != JsonValueKind.Undefined)
+                                detailsJson = det.GetRawText();
 
                             if (errProp.TryGetProperty("violations", out var vArr) && vArr.ValueKind == JsonValueKind.Array)
                             {
@@ -134,6 +156,8 @@ public sealed class YongboApiException : Exception
                         message = rootMsg.GetString() ?? "";
                     if (string.IsNullOrWhiteSpace(traceId) && root.TryGetProperty("trace_id", out var rootTrace) && rootTrace.ValueKind == JsonValueKind.String)
                         traceId = rootTrace.GetString() ?? "";
+                    if (string.IsNullOrWhiteSpace(detailsJson) && root.TryGetProperty("details", out var rootDet) && rootDet.ValueKind != JsonValueKind.Null && rootDet.ValueKind != JsonValueKind.Undefined)
+                        detailsJson = rootDet.GetRawText();
                 }
             }
             catch
@@ -147,6 +171,6 @@ public sealed class YongboApiException : Exception
         if (string.IsNullOrWhiteSpace(code))
             code = $"HTTP_{(int)statusCode}";
 
-        return new ApiErrorInfo(statusCode, code, message, traceId, method, pathTemplate, violations, retryAfter);
+        return new ApiErrorInfo(statusCode, code, message, traceId, method, pathTemplate, violations, retryAfter, detailsJson);
     }
 }

@@ -135,9 +135,7 @@ public static class SettlementWorkbenchDialogs
 
         try
         {
-            await store.Api.WorkbenchSettlement.ConfirmBatchAsync(batch.Id);
-            store.ShowToast($"批次 {batch.BatchNo} 已确认锁定", "checkmark");
-            _ = store.RefreshActiveSettlementTabAsync(force: true);
+            await store.ConfirmSettlementBatchWithDiagnosticsAsync(batch);
         }
         catch (Exception ex) { store.ShowToast($"确认失败：{ex.Message}", "warn"); }
     }
@@ -914,6 +912,7 @@ public static class SettlementWorkbenchDialogs
         var gradeBox = new TextBox { Header = "职级（用于单价矩阵匹配）", Text = profile.JobGrade };
         var nameBox = new TextBox { Header = "真实姓名", Text = profile.RealName };
         var alipayBox = new TextBox { Header = "收款支付宝账号", Text = profile.AlipayAccount ?? "" };
+        var idCardBox = new TextBox { Header = "身份证号（实名发薪校验）", Text = profile.IdCard ?? "", PlaceholderText = "如已录入且保持不变可留空" };
         var reasonBox = new TextBox { Header = "变更原因", PlaceholderText = "将写入审计日志" };
 
         var body = new StackPanel { Spacing = 8 };
@@ -922,6 +921,7 @@ public static class SettlementWorkbenchDialogs
         body.Children.Add(gradeBox);
         body.Children.Add(nameBox);
         body.Children.Add(alipayBox);
+        body.Children.Add(idCardBox);
         body.Children.Add(reasonBox);
 
         var dlg = YongboDialog.Create(p, xamlRoot, $"编辑人员定级与档案（{profile.RealName}）", body, DialogSize.Standard, primaryText: "保存档案", closeText: "取消", icon: "people");
@@ -929,6 +929,7 @@ public static class SettlementWorkbenchDialogs
 
         try
         {
+            var idCardVal = idCardBox.Text.Trim();
             await store.Api.WorkbenchAdmin.UpsertProfileAsync(profile.UserId, new
             {
                 personnel_no = noBox.Text.Trim(),
@@ -936,6 +937,7 @@ public static class SettlementWorkbenchDialogs
                 job_grade = gradeBox.Text.Trim(),
                 real_name = nameBox.Text.Trim(),
                 alipay_account = alipayBox.Text.Trim(),
+                id_card = string.IsNullOrWhiteSpace(idCardVal) ? null : idCardVal,
                 reason = string.IsNullOrWhiteSpace(reasonBox.Text) ? "客户端调整人员定级" : reasonBox.Text.Trim()
             });
             store.ShowToast("人员定级档案已更新", "checkmark");

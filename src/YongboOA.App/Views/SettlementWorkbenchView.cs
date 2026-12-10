@@ -209,16 +209,7 @@ public sealed class SettlementWorkbenchView : Grid
         var toolRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         toolRow.Children.Add(UiHelpers.PrimaryButton($"生成 {_store.SettleBusinessMonth} 结算批次", p, S(12), () =>
         {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    var b = await _store.Api.WorkbenchSettlement.GenerateBatchAsync(_store.SettleBusinessMonth);
-                    _store.ShowToast($"已生成结算批次 {b?.BatchNo}", "checkmark");
-                    _ = _store.RefreshActiveSettlementTabAsync(force: true);
-                }
-                catch (Exception ex) { _store.ShowToast($"生成批次失败：{ex.Message}", "warn"); }
-            });
+            _ = _store.GenerateSettlementBatchWithDiagnosticsAsync();
         }));
         if (_store.SelectedBatchDetail?.Batch is { } selBatch)
         {
@@ -235,6 +226,100 @@ public sealed class SettlementWorkbenchView : Grid
             }));
         }
         root.Children.Add(toolRow);
+
+        // 克制展示：仅在批次生成/确认未通过时显示紧凑轻提示条（默认最多列 4 人，超额折叠，可一键补全或关闭）
+        if (_store.MonthlyBatchIssueNotice is { } notice)
+        {
+            var box = new StackPanel { Spacing = 6, Padding = new Thickness(12, 10, 12, 10) };
+
+            var head = new Grid { ColumnSpacing = 8 };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titleLine = new StackPanel { Spacing = 2 };
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = notice.Title,
+                FontSize = S(12.5),
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiHelpers.Brush(p.Fg)
+            });
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = notice.Summary,
+                FontSize = S(11.5),
+                Foreground = UiHelpers.Brush(p.Sub),
+                TextWrapping = TextWrapping.Wrap
+            });
+            head.Children.Add(titleLine);
+
+            var closeBtn = UiHelpers.GhostButton("收起提示", p, S(11), () => _store.DismissMonthlyBatchIssueNotice());
+            Grid.SetColumn(closeBtn, 1);
+            head.Children.Add(closeBtn);
+            box.Children.Add(head);
+
+            if (notice.Issues.Count > 0)
+            {
+                const int defaultLimit = 4;
+                var showList = notice.Expanded ? notice.Issues : notice.Issues.Take(defaultLimit).ToList();
+                var listWrap = new StackPanel { Spacing = 3, Margin = new Thickness(0, 2, 0, 0) };
+                foreach (var iss in showList)
+                {
+                    var capIss = iss;
+                    var line = new Grid { ColumnSpacing = 8 };
+                    line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    line.Children.Add(new TextBlock
+                    {
+                        Text = $"• {iss.DisplayName}：缺 {string.Join("、", iss.MissingFields)}",
+                        FontSize = S(11.5),
+                        Foreground = UiHelpers.Brush(p.Sub),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+
+                    if (_store.IsProfileAdmin)
+                    {
+                        var fixBtn = UiHelpers.GhostButton("补全资料", p, S(11), () =>
+                        {
+                            if (XamlRoot == null) return;
+                            var targetProf = capIss.Profile ?? new AssetWorkbenchProfileDto
+                            {
+                                UserId = capIss.UserId,
+                                RealName = capIss.DisplayName,
+                                WorkerType = "fulltime",
+                                JobGrade = "P1"
+                            };
+                            _ = SettlementWorkbenchDialogs.ShowEditProfileDialogAsync(_store, XamlRoot, targetProf);
+                        });
+                        Grid.SetColumn(fixBtn, 1);
+                        line.Children.Add(fixBtn);
+                    }
+                    listWrap.Children.Add(line);
+                }
+                box.Children.Add(listWrap);
+
+                if (notice.Issues.Count > defaultLimit)
+                {
+                    var moreCount = notice.Issues.Count - defaultLimit;
+                    box.Children.Add(UiHelpers.GhostButton(
+                        notice.Expanded ? "收起名单 ▴" : $"展开其余 {moreCount} 人（共 {notice.Issues.Count} 人待补全）▾",
+                        p,
+                        S(11),
+                        () => _store.ToggleMonthlyBatchIssueExpanded()));
+                }
+            }
+
+            root.Children.Add(new Border
+            {
+                Background = UiHelpers.Brush(p.Feed),
+                BorderBrush = UiHelpers.Brush(p.LineStrong),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Child = box
+            });
+        }
 
         // 批次列表
         var batchTable = new StackPanel();
@@ -260,7 +345,9 @@ public sealed class SettlementWorkbenchView : Grid
 
                 var ops = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
                 ops.Children.Add(UiHelpers.QuietButton("明细", p, S(11), _store.SelectedBatchId == b.Id, () => _ = _store.SelectSettlementBatchAsync(cap.Id)));
-                if (string.Equals(b.Status, "draft", StringComparison.OrdinalIgnoreCase) || string.Equals(b.Status, "pending", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(b.Status, "generated", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(b.Status, "draft", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(b.Status, "pending", StringComparison.OrdinalIgnoreCase))
                 {
                     ops.Children.Add(UiHelpers.QuietButton("确认锁定", p, S(11), false, () =>
                     {

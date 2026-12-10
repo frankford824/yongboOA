@@ -426,4 +426,13 @@ public sealed class AssetWorkbenchAndSettlementTests
         await settle.ListSupplementsAsync(businessMonth: "2026-12", difficultyClass: "B", orderNo: "ORD-9", status: "active", supplementDateFrom: "2026-12-01", supplementDateTo: "2026-12-10");
         Assert.Contains(capturedUrls, u => u.Contains("difficulty_class=B") && u.Contains("order_no=ORD-9") && u.Contains("supplement_date_from=2026-12-01"));
     }
+
+    [Fact]
+    public void ApiErrorInfo_ExtractsPayeeUserIdFromDetailsJson()
+    {
+        var raw = """{"error":{"code":"INVALID_STATE_TRANSITION","message":"Payee payout profile is incomplete; confirm is blocked.","details":{"batch_id":12,"payee_user_id":456}}}""";
+        var info = YongboApiException.ParseError(HttpStatusCode.Conflict, "POST", "/v1/asset-workbench/settlement/batches/{id}/confirm", raw, "tr-1");
+        Assert.Equal(456L, info.TryGetDetailInt64("payee_user_id"));
+        Assert.Equal(12L, info.TryGetDetailInt64("batch_id"));
+    }
 }
