@@ -380,6 +380,10 @@ public struct MainWorkspaceView: View {
             DashboardView(coordinator: coordinator)
         case .goods:
             SupplyChainView(coordinator: coordinator)
+        case .approve:
+            ApproveSplitView(coordinator: coordinator)
+        case .people:
+            PersonnelView(coordinator: coordinator)
         default:
             StageModuleWorkspaceShell(module: coordinator.activeModule, coordinator: coordinator)
         }
