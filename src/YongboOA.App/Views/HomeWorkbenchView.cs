@@ -12,7 +12,7 @@ using YongboOA.Core.Models;
 
 namespace YongboOA.App.Views;
 
-/// <summary>第二版工作台：自然语言一句经营简报 + 时间区间切换 + 4 格核心 KPI + 「等你审批 / 设计任务」与「需要看一眼 / 店铺排行」。</summary>
+/// <summary>工作台首页：按应用授权显示经营、设计、审批与交稿入口，并一键进入已授权应用。</summary>
 public sealed class HomeWorkbenchView : Grid
 {
     private readonly WorkspaceStore _store;
@@ -50,10 +50,24 @@ public sealed class HomeWorkbenchView : Grid
         var p = _store.Settings.CurrentPalette;
         _root.Children.Clear();
 
-        var pendingBills = _store.Bills.Where(b => b.State == "待审批").ToList();
-        var pendingTasks = _store.Tasks.Where(t => t.State is "待审核" or "已退回").ToList();
+        var canCommerce = _store.HasAppAccess(AppGrantCodes.CommerceOrders);
+        var canScm = _store.HasAppAccess(AppGrantCodes.ScmInventory);
+        var canSales = canCommerce || canScm;
+        var canTasks = _store.HasAppAccess(AppGrantCodes.DesignTasks);
+        var canApprove = _store.HasAppAccess(AppGrantCodes.FinanceApproval);
+        var canDelivery = _store.HasAppAccess(AppGrantCodes.CustomDelivery);
+        var canSettle = _store.HasAppAccess(AppGrantCodes.PieceworkSettlement);
 
-        // 1. 自然语言问候 + 范围胶囊 + 时间区间切换器
+        var pendingBills = canApprove
+            ? _store.Bills.Where(b => b.State == "待审批").ToList()
+            : new List<ApprovalBill>();
+        var pendingTasks = canTasks
+            ? _store.Tasks.Where(t => t.State is "待审核" or "已退回").ToList()
+            : new List<DesignTask>();
+        var visibleAlerts = canSales
+            ? _store.Alerts.Where(a => _store.CanViewCostData || !IsCostOrProfitText(a.Title + a.Detail)).ToList()
+            : new List<OaDataAlertRecord>();
+
         var hero = new Grid { ColumnSpacing = 18, RowSpacing = 12 };
         if (_narrow)
         {
@@ -68,7 +82,8 @@ public sealed class HomeWorkbenchView : Grid
 
         var heroLeft = new StackPanel { Spacing = 6 };
         var kicker = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        kicker.Children.Add(UiHelpers.AnchorPill(_store.ScopeDisplayName, p, S(10.5)));
+        if (_store.ShowShopScopeSelector)
+            kicker.Children.Add(UiHelpers.AnchorPill(_store.ScopeDisplayName, p, S(10.5)));
         kicker.Children.Add(new TextBlock
         {
             Text = DateTime.Now.ToString("今天 M 月 d 日 · dddd", CultureInfo.GetCultureInfo("zh-CN")),
@@ -78,10 +93,20 @@ public sealed class HomeWorkbenchView : Grid
         });
         heroLeft.Children.Add(kicker);
 
-        var greet = $"{_store.Settings.CurrentUserName}，{(pendingBills.Count > 0 ? $"有 {pendingBills.Count} 张单据等你审批" : pendingTasks.Count > 0 ? $"有 {pendingTasks.Count} 个设计任务待审核" : "今天手头很清爽")}。";
+        var greetFocus = pendingBills.Count > 0
+            ? $"有 {pendingBills.Count} 张单据等你审批"
+            : pendingTasks.Count > 0
+                ? $"有 {pendingTasks.Count} 个设计任务待审核"
+                : canDelivery && canSettle
+                    ? "交稿和计件都在手边"
+                    : canDelivery
+                        ? "可以去交稿了"
+                        : canSettle
+                            ? "计件结算在手边"
+                            : "今天手头很清爽";
         heroLeft.Children.Add(new TextBlock
         {
-            Text = greet,
+            Text = $"{_store.Settings.CurrentUserName}，{greetFocus}。",
             FontSize = S(22),
             FontWeight = FontWeights.Bold,
             Foreground = UiHelpers.Brush(p.Fg),
@@ -89,12 +114,16 @@ public sealed class HomeWorkbenchView : Grid
         });
 
         var briefParts = new List<string>();
-        if (_store.Alerts.Count > 0) briefParts.Add($"{_store.Alerts.Count} 条经营异常待看");
+        if (visibleAlerts.Count > 0) briefParts.Add($"{visibleAlerts.Count} 条经营异常待看");
         if (pendingTasks.Count > 0) briefParts.Add($"{pendingTasks.Count} 项设计任务待审");
         if (_store.UnreadNotificationCount > 0) briefParts.Add($"{_store.UnreadNotificationCount} 条未读通知");
         heroLeft.Children.Add(new TextBlock
         {
-            Text = briefParts.Count > 0 ? string.Join(" · ", briefParts) : $"当前工作区覆盖 {_store.ScopeDisplayName}。",
+            Text = briefParts.Count > 0
+                ? string.Join(" · ", briefParts)
+                : _store.ShowShopScopeSelector
+                    ? $"当前工作区覆盖 {_store.ScopeDisplayName}。"
+                    : "已按你的应用权限收好今天的入口。",
             FontSize = S(13),
             Foreground = UiHelpers.Brush(p.Sub),
             TextWrapping = TextWrapping.Wrap
@@ -102,10 +131,13 @@ public sealed class HomeWorkbenchView : Grid
         hero.Children.Add(heroLeft);
 
         var rangeBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Bottom };
-        foreach (var (rk, rl) in new[] { ("today", "今天"), ("week", "近 7 天"), ("month", "本月") })
+        if (canSales)
         {
-            var cap = rk;
-            rangeBar.Children.Add(UiHelpers.QuietButton(rl, p, S(12), _store.DashboardRange == rk, () => _store.SetDashboardRange(cap)));
+            foreach (var (rk, rl) in new[] { ("today", "今天"), ("week", "近 7 天"), ("month", "本月") })
+            {
+                var cap = rk;
+                rangeBar.Children.Add(UiHelpers.QuietButton(rl, p, S(12), _store.DashboardRange == rk, () => _store.SetDashboardRange(cap)));
+            }
         }
         rangeBar.Children.Add(UiHelpers.QuietButton("刷新", p, S(12), false, () =>
         {
@@ -120,47 +152,63 @@ public sealed class HomeWorkbenchView : Grid
         var banner = UiHelpers.ModuleBannerCard(_store.GetModuleBanner(OaModule.Work), p, S(12.5), onRetry: () => _ = _store.RefreshActiveModuleAsync());
         if (banner != null) _root.Children.Add(banner);
 
-        // 2. 四格 KPI 条（来自真实 /oa-api/orders/dashboard）
-        if (_store.DashboardMetrics.Length > 0)
-            _root.Children.Add(OperationsViews.BuildMetricsRow(_store.DashboardMetrics, p, S));
+        _root.Children.Add(BuildAppLauncher(p));
 
-        // 2.5 供应链实时态势 · 一键直达条（来自 /oa-api/scm/overview 3ms 预取）
-        if (_store.Api.Transport.AuthMode == ApiAuthMode.UnifiedOaCookie)
+        if (canSales && _store.DashboardMetrics.Length > 0)
+        {
+            var metrics = _store.CanViewCostData
+                ? _store.DashboardMetrics
+                : _store.DashboardMetrics.Where(m => !IsCostOrProfitText(m.Label)).ToArray();
+            if (metrics.Length > 0)
+                _root.Children.Add(OperationsViews.BuildMetricsRow(metrics, p, S));
+        }
+
+        if (canScm && _store.Api.Transport.AuthMode == ApiAuthMode.UnifiedOaCookie)
         {
             var scmStrip = BuildScmActionStrip(p);
             if (scmStrip != null) _root.Children.Add(scmStrip);
         }
 
-        // 3. 双栏业务卡片
-        _colsGrid.Children.Clear();
-        _colsGrid.ColumnDefinitions.Clear();
-        _colsGrid.RowDefinitions.Clear();
-        if (_narrow)
-        {
-            _colsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _colsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        }
-        else
-        {
-            _colsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) });
-            _colsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
-        }
+        if (canDelivery || canSettle)
+            _root.Children.Add(BuildDeliverySettleCard(p, canDelivery, canSettle));
 
-        // 左栏：等你审批 + 待审核/最近设计任务
         var leftStack = new StackPanel { Spacing = 14 };
-        leftStack.Children.Add(BuildApproveBriefCard(pendingBills, p));
-        leftStack.Children.Add(BuildTaskBriefCard(pendingTasks, p));
-        _colsGrid.Children.Add(leftStack);
+        if (canApprove) leftStack.Children.Add(BuildApproveBriefCard(pendingBills, p));
+        if (canTasks) leftStack.Children.Add(BuildTaskBriefCard(pendingTasks, p));
 
-        // 右栏：需要看一眼（异常提醒） + 店铺排行
         var rightStack = new StackPanel { Spacing = 14 };
-        rightStack.Children.Add(BuildAlertsCard(p));
-        rightStack.Children.Add(OperationsViews.BuildShopRankingsCard(_store, p, S));
-        if (_narrow) Grid.SetRow(rightStack, 1);
-        else Grid.SetColumn(rightStack, 1);
-        _colsGrid.Children.Add(rightStack);
+        if (canSales) rightStack.Children.Add(BuildAlertsCard(p, visibleAlerts, canScm, canCommerce));
+        if (canCommerce) rightStack.Children.Add(OperationsViews.BuildShopRankingsCard(_store, p, S));
 
-        _root.Children.Add(_colsGrid);
+        if (leftStack.Children.Count > 0 && rightStack.Children.Count > 0)
+        {
+            _colsGrid.Children.Clear();
+            _colsGrid.ColumnDefinitions.Clear();
+            _colsGrid.RowDefinitions.Clear();
+            if (_narrow)
+            {
+                _colsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                _colsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(rightStack, 1);
+            }
+            else
+            {
+                _colsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) });
+                _colsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
+                Grid.SetColumn(rightStack, 1);
+            }
+            _colsGrid.Children.Add(leftStack);
+            _colsGrid.Children.Add(rightStack);
+            _root.Children.Add(_colsGrid);
+        }
+        else if (leftStack.Children.Count > 0)
+        {
+            _root.Children.Add(leftStack);
+        }
+        else if (rightStack.Children.Count > 0)
+        {
+            _root.Children.Add(rightStack);
+        }
     }
 
     private FrameworkElement BuildApproveBriefCard(List<ApprovalBill> pendingBills, ThemePalette p)
@@ -222,29 +270,41 @@ public sealed class HomeWorkbenchView : Grid
         return UiHelpers.Card(body, p, new Thickness(16, 14, 16, 10));
     }
 
-    private FrameworkElement BuildAlertsCard(ThemePalette p)
+    private FrameworkElement BuildAlertsCard(ThemePalette p, List<OaDataAlertRecord> alerts, bool canScm, bool canCommerce)
     {
         var body = new StackPanel { Spacing = 0 };
         var head = new Grid { Margin = new Thickness(0, 0, 0, 6) };
         head.Children.Add(new TextBlock { Text = "需要看一眼", FontSize = S(14.5), FontWeight = FontWeights.SemiBold, Foreground = UiHelpers.Brush(p.Fg) });
-        var scmBtn = UiHelpers.GhostButton("供应链 360°", p, S(12), () => _store.OpenScmWithFilter());
-        scmBtn.HorizontalAlignment = HorizontalAlignment.Right;
-        head.Children.Add(scmBtn);
+        if (canScm)
+        {
+            var scmBtn = UiHelpers.GhostButton("供应链 360°", p, S(12), () => _store.OpenScmWithFilter());
+            scmBtn.HorizontalAlignment = HorizontalAlignment.Right;
+            head.Children.Add(scmBtn);
+        }
+        else if (canCommerce)
+        {
+            var ordersBtn = UiHelpers.GhostButton("订单与履约", p, S(12), () => _store.OpenModule(OaModule.Orders));
+            ordersBtn.HorizontalAlignment = HorizontalAlignment.Right;
+            head.Children.Add(ordersBtn);
+        }
         body.Children.Add(head);
 
-        if (_store.Alerts.Count == 0)
+        if (alerts.Count == 0)
         {
             body.Children.Add(new TextBlock { Text = "当前经营数据无异常提醒。", FontSize = S(12.5), Foreground = UiHelpers.Brush(p.Muted), Margin = new Thickness(0, 10, 0, 10) });
         }
         else
         {
-            var top = _store.Alerts.Take(5).ToList();
+            var top = alerts.Take(5).ToList();
             for (var i = 0; i < top.Count; i++)
             {
                 var a = top[i];
                 var target = a.Title.Contains("成本") || a.Title.Contains("供应链") || a.Title.Contains("缺货") || a.Title.Contains("调拨") || a.Title.Contains("库存")
                     ? OaModule.Goods
                     : a.Title.Contains("账") ? OaModule.Recon : OaModule.Orders;
+                if (!_store.CanAccessModule(target))
+                    target = canScm ? OaModule.Goods : OaModule.Orders;
+                var openTarget = target;
                 var severityLabel = (a.Severity ?? "").Trim().ToLowerInvariant() switch
                 {
                     "critical" or "error" or "high" => "高优",
@@ -254,10 +314,177 @@ public sealed class HomeWorkbenchView : Grid
                     "" => "提醒",
                     var s => s
                 };
-                body.Children.Add(BuildListRow(a.Title, a.Detail, severityLabel, p, () => _store.OpenModule(target), isLast: i == top.Count - 1));
+                body.Children.Add(BuildListRow(a.Title, a.Detail, severityLabel, p, () =>
+                {
+                    if (_store.CanAccessModule(openTarget))
+                        _store.OpenModule(openTarget);
+                }, isLast: i == top.Count - 1));
             }
         }
         return UiHelpers.Card(body, p, new Thickness(16, 14, 16, 10));
+    }
+
+    private FrameworkElement BuildDeliverySettleCard(ThemePalette p, bool canDelivery, bool canSettle)
+    {
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(new TextBlock
+        {
+            Text = "定制交稿与计件",
+            FontSize = S(14.5),
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiHelpers.Brush(p.Fg)
+        });
+        body.Children.Add(new TextBlock
+        {
+            Text = canDelivery && canSettle
+                ? "上传作品、浏览交稿目录，或直接进入计件与结算。"
+                : canDelivery
+                    ? "上传作品，或浏览定制交稿目录。"
+                    : "查看本人计件，或办理结算。",
+            FontSize = S(12.5),
+            Foreground = UiHelpers.Brush(p.Sub),
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        if (!_store.IsPersonalSettlementExplicitlyHidden && _store.SettlementMetrics.Length > 0)
+        {
+            var figures = _store.SettlementMetrics
+                .Where(m => _store.CanViewCostData || !IsCostOrProfitText(m.Label))
+                .Take(4)
+                .ToList();
+            if (figures.Count > 0)
+            {
+                var strip = new Grid { ColumnSpacing = 12 };
+                for (var i = 0; i < figures.Count; i++)
+                {
+                    strip.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    var metric = figures[i];
+                    var cell = new StackPanel { Spacing = 2 };
+                    cell.Children.Add(new TextBlock { Text = metric.Label, FontSize = S(11), Foreground = UiHelpers.Brush(p.Muted), TextTrimming = TextTrimming.CharacterEllipsis });
+                    cell.Children.Add(new TextBlock
+                    {
+                        Text = metric.Value,
+                        FontFamily = FontCatalog.MonospaceFont,
+                        FontSize = S(16),
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = UiHelpers.Brush(metric.GoldTop ? p.Gold : p.Fg),
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    if (!string.IsNullOrWhiteSpace(metric.Sub))
+                    {
+                        cell.Children.Add(new TextBlock
+                        {
+                            Text = metric.Sub,
+                            FontSize = S(10.5),
+                            Foreground = UiHelpers.Brush(p.Muted),
+                            TextTrimming = TextTrimming.CharacterEllipsis
+                        });
+                    }
+                    Grid.SetColumn(cell, i);
+                    strip.Children.Add(cell);
+                }
+                body.Children.Add(strip);
+            }
+        }
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        if (canDelivery)
+        {
+            var upload = UiHelpers.PrimaryButton("定制交稿台", p, S(12.5), () => _store.OpenDeliveryModule());
+            ToolTipService.SetToolTip(upload, "上传作品或浏览交稿目录");
+            actions.Children.Add(upload);
+        }
+        if (canSettle)
+        {
+            var settle = canDelivery
+                ? UiHelpers.QuietButton("计件与结算", p, S(12.5), false, () => _store.OpenModule(OaModule.Settle))
+                : UiHelpers.PrimaryButton("计件与结算", p, S(12.5), () => _store.OpenModule(OaModule.Settle));
+            actions.Children.Add(settle);
+        }
+        body.Children.Add(actions);
+        return UiHelpers.Card(body, p, new Thickness(16, 14, 16, 14));
+    }
+
+    private FrameworkElement BuildAppLauncher(ThemePalette p)
+    {
+        var apps = OaModuleCatalog.All
+            .Where(m => m.Module != OaModule.Work && m.Module != OaModule.Inbox && _store.CanAccessModule(m.Module))
+            .ToList();
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(new TextBlock
+        {
+            Text = "我的工作台应用",
+            FontSize = S(14.5),
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiHelpers.Brush(p.Fg)
+        });
+
+        if (apps.Count == 0)
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = "当前账号还没有额外的业务应用。",
+                FontSize = S(12.5),
+                Foreground = UiHelpers.Brush(p.Muted)
+            });
+            return UiHelpers.Card(body, p, new Thickness(16, 14, 16, 14));
+        }
+
+        var cols = _narrow ? 2 : 4;
+        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+        for (var c = 0; c < cols; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var rows = (int)Math.Ceiling(apps.Count / (double)cols);
+        for (var r = 0; r < rows; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (var i = 0; i < apps.Count; i++)
+        {
+            var app = apps[i];
+            var captured = app.Module;
+            var inner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            var icon = UiHelpers.Icon(app.Icon, S(14), UiHelpers.Brush(p.AccentFg));
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            inner.Children.Add(icon);
+            inner.Children.Add(new TextBlock
+            {
+                Text = app.Title,
+                FontSize = S(12.5),
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiHelpers.Brush(p.Fg),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            var btn = new Button
+            {
+                Content = inner,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                MinHeight = 40,
+                Padding = new Thickness(10, 8, 10, 8),
+                CornerRadius = new CornerRadius(9),
+                Background = UiHelpers.Brush(p.Card),
+                BorderBrush = UiHelpers.Brush(p.Line),
+                BorderThickness = new Thickness(1)
+            };
+            UiHelpers.ApplySurfaceHover(btn, p, active: false, idleSurface: p.Card, bordered: true);
+            btn.Click += (_, _) => _store.OpenModule(captured);
+            ToolTipService.SetToolTip(btn, $"打开{app.Title}");
+            Grid.SetRow(btn, i / cols);
+            Grid.SetColumn(btn, i % cols);
+            grid.Children.Add(btn);
+        }
+
+        body.Children.Add(grid);
+        return UiHelpers.Card(body, p, new Thickness(16, 14, 16, 14));
+    }
+
+    private static bool IsCostOrProfitText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        return text.Contains("成本", StringComparison.Ordinal)
+            || text.Contains("毛利", StringComparison.Ordinal)
+            || text.Contains("利润", StringComparison.Ordinal);
     }
 
     private FrameworkElement BuildListRow(string title, string sub, string state, ThemePalette p, Action onClick, bool isLast = false)

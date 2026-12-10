@@ -71,20 +71,121 @@ public sealed partial class WorkspaceStore
         LiveSession?.WorkbenchBootstrap?.Profile?.SettlementVisible == false
         || MySettlementState == MySettlementAccessState.HiddenByPolicy;
 
+    // ---- 计件结算短时缓存（60s TTL）与请求序号防竞态 ----
+    private static readonly TimeSpan SettleTabCacheTtl = TimeSpan.FromSeconds(60);
+    private readonly Dictionary<string, DateTimeOffset> _settleTabCacheAt = new(StringComparer.Ordinal);
+    private long _settleTabLoadSeq;
+
+    public void ClearSettlementState()
+    {
+        _settleTabCacheAt.Clear();
+        MySettlementState = MySettlementAccessState.Visible;
+        MySettlementHiddenMessage = null;
+        MySettlementDetail = null;
+        MySupplementMonths = [];
+        CurrentMonthPreview = null;
+        SettlementBatchesFull = [];
+        SelectedBatchDetail = null;
+        SelectedBatchId = null;
+        ErrorImportBatches = [];
+        SelectedErrorImportDetail = null;
+        QualityActualDeductions = null;
+        SupplementPermissions = [];
+        SettlementSupplements = [];
+        SelectedSupplementIds.Clear();
+        CurrentSettlementReport = null;
+        PricingDifficultyClasses = [];
+        PricingMatrixRows = [];
+        PricingDeductionRules = [];
+        PricingWelfareRules = [];
+        PricingPromoCoupons = [];
+        LastBatchRepricePreview = null;
+        LastBatchRepriceScope = null;
+        WorkbenchProfiles = [];
+        WorkbenchAuditEvents = [];
+        SettlementMetrics = [];
+    }
+
+    public void InvalidateSettlementCache() => _settleTabCacheAt.Clear();
+
+    private void ClearSettlementErrorBanner()
+    {
+        if (_moduleBanners.TryGetValue(OaModule.Settle, out var cur) && cur.State == ModuleAccessState.Error)
+            _moduleBanners[OaModule.Settle] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+    }
+
+    /// <summary>收集当前会话已知的计件人员选项（用于下拉选人，替代手填 UID）。</summary>
+    public List<(long UserId, string Label)> GetSettlementPayeeOptions()
+    {
+        var map = new Dictionary<long, string>();
+        foreach (var prof in WorkbenchProfiles)
+        {
+            if (prof.UserId <= 0) continue;
+            var label = string.IsNullOrWhiteSpace(prof.PersonnelNo)
+                ? $"{prof.RealName} (ID {prof.UserId})"
+                : $"{prof.RealName} · {prof.PersonnelNo}";
+            map[prof.UserId] = label;
+        }
+        void AddPayroll(IEnumerable<SettlementPayrollRowDto>? rows)
+        {
+            if (rows == null) return;
+            foreach (var r in rows)
+            {
+                if (r.PayeeUserId <= 0 || map.ContainsKey(r.PayeeUserId)) continue;
+                var name = string.IsNullOrWhiteSpace(r.PayeeName) ? $"用户 {r.PayeeUserId}" : r.PayeeName!;
+                map[r.PayeeUserId] = string.IsNullOrWhiteSpace(r.PersonnelNo) ? name : $"{name} · {r.PersonnelNo}";
+            }
+        }
+        AddPayroll(SelectedBatchDetail?.PayrollRows);
+        AddPayroll(CurrentMonthPreview?.PayrollRows);
+        if (CurrentSettlementReport?.Rows != null)
+        {
+            foreach (var r in CurrentSettlementReport.Rows)
+            {
+                if (r.PayeeUserId <= 0 || map.ContainsKey(r.PayeeUserId)) continue;
+                var name = string.IsNullOrWhiteSpace(r.CreatorName) ? $"用户 {r.PayeeUserId}" : r.CreatorName;
+                map[r.PayeeUserId] = string.IsNullOrWhiteSpace(r.PersonnelNo) ? name : $"{name} · {r.PersonnelNo}";
+            }
+        }
+        return map.OrderBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+            .Select(kv => (kv.Key, kv.Value))
+            .ToList();
+    }
+
+    public string ResolveSettlementPayeeName(long userId)
+    {
+        var prof = WorkbenchProfiles.FirstOrDefault(x => x.UserId == userId);
+        if (prof != null && !string.IsNullOrWhiteSpace(prof.RealName))
+            return string.IsNullOrWhiteSpace(prof.PersonnelNo) ? prof.RealName : $"{prof.RealName} ({prof.PersonnelNo})";
+
+        var pr = SelectedBatchDetail?.PayrollRows.FirstOrDefault(x => x.PayeeUserId == userId)
+            ?? CurrentMonthPreview?.PayrollRows.FirstOrDefault(x => x.PayeeUserId == userId);
+        if (pr != null && !string.IsNullOrWhiteSpace(pr.PayeeName))
+            return string.IsNullOrWhiteSpace(pr.PersonnelNo) ? pr.PayeeName! : $"{pr.PayeeName} ({pr.PersonnelNo})";
+
+        var sr = CurrentSettlementReport?.Rows.FirstOrDefault(x => x.PayeeUserId == userId);
+        if (sr != null && !string.IsNullOrWhiteSpace(sr.CreatorName))
+            return sr.CreatorName;
+
+        return $"员工 #{userId}";
+    }
+
     public void SetSettleActiveTab(string tab)
     {
         if (SettleActiveTab == tab) return;
         SettleActiveTab = tab;
+        ClearSettlementErrorBanner();
         ModuleDataChanged?.Invoke(OaModule.Settle);
-        _ = RefreshActiveSettlementTabAsync();
+        _ = RefreshActiveSettlementTabAsync(force: false);
     }
 
     public void SetSettlePricingSubTab(string subTab)
     {
         if (SettlePricingSubTab == subTab) return;
         SettlePricingSubTab = subTab;
+        ClearSettlementErrorBanner();
         ModuleDataChanged?.Invoke(OaModule.Settle);
-        _ = RefreshActiveSettlementTabAsync();
+        _ = RefreshActiveSettlementTabAsync(force: false);
     }
 
     public void SetSettleBusinessMonth(string month)
@@ -94,8 +195,16 @@ public sealed partial class WorkspaceStore
         SettleBusinessMonth = normalized;
         SelectedBatchId = null;
         SelectedBatchDetail = null;
+        SelectedErrorImportDetail = null;
+        ClearSettlementErrorBanner();
         ModuleDataChanged?.Invoke(OaModule.Settle);
-        _ = RefreshActiveSettlementTabAsync();
+        _ = RefreshActiveSettlementTabAsync(force: false);
+    }
+
+    public void ClearSelectedErrorImportDetail()
+    {
+        SelectedErrorImportDetail = null;
+        ModuleDataChanged?.Invoke(OaModule.Settle);
     }
 
     public void ToggleSelectSupplement(long id)
@@ -105,11 +214,13 @@ public sealed partial class WorkspaceStore
         ModuleDataChanged?.Invoke(OaModule.Settle);
     }
 
-    public async Task RefreshUnifiedSettlementAsync()
+    public async Task RefreshUnifiedSettlementAsync(bool force = false)
     {
         if (!IsLiveConnected) return;
+        if (force) InvalidateSettlementCache();
         if (_moduleLoadingFlags.AddOrUpdate(OaModule.Settle, 1, (_, cur) => cur == 1 ? 2 : 1) == 2) return;
 
+        var seq = Interlocked.Increment(ref _settleTabLoadSeq);
         try
         {
             var entryState = LiveSession?.WorkbenchEntry?.State;
@@ -128,16 +239,19 @@ public sealed partial class WorkspaceStore
             if (SettleActiveTab == "my" && IsSettlementAdmin && LiveSession?.WorkbenchBootstrap?.Profile?.SettlementVisible == false)
                 SettleActiveTab = "monthly";
 
-            await LoadCurrentSettlementTabCoreAsync().ConfigureAwait(false);
-            _moduleLastLoaded[OaModule.Settle] = DateTimeOffset.UtcNow;
+            await LoadCurrentSettlementTabCoreAsync(seq, force).ConfigureAwait(false);
+            if (Volatile.Read(ref _settleTabLoadSeq) == seq)
+                _moduleLastLoaded[OaModule.Settle] = DateTimeOffset.UtcNow;
         }
         catch (YongboApiException ex)
         {
+            if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
             CrashLogger.Log("WorkspaceStore.RefreshUnifiedSettlement", ex);
             SetModuleErrorBanner(OaModule.Settle, ex);
         }
         catch (Exception ex)
         {
+            if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
             CrashLogger.Log("WorkspaceStore.RefreshUnifiedSettlement", ex);
             SetModuleBanner(OaModule.Settle, new ModuleStatusBanner(ModuleAccessState.Error, "计件结算加载失败", FormatUserFriendlyError(ex)));
         }
@@ -147,28 +261,48 @@ public sealed partial class WorkspaceStore
         }
     }
 
-    public async Task RefreshActiveSettlementTabAsync()
+    public async Task RefreshActiveSettlementTabAsync(bool force = false)
     {
         if (!IsLiveConnected) return;
+        if (force) InvalidateSettlementCache();
+        var seq = Interlocked.Increment(ref _settleTabLoadSeq);
         try
         {
-            await LoadCurrentSettlementTabCoreAsync().ConfigureAwait(false);
+            await LoadCurrentSettlementTabCoreAsync(seq, force).ConfigureAwait(false);
         }
         catch (YongboApiException ex)
         {
+            if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
             CrashLogger.Log("WorkspaceStore.RefreshActiveSettlementTab", ex);
             SetModuleErrorBanner(OaModule.Settle, ex);
         }
         catch (Exception ex)
         {
+            if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
             CrashLogger.Log("WorkspaceStore.RefreshActiveSettlementTab", ex);
             SetModuleBanner(OaModule.Settle, new ModuleStatusBanner(ModuleAccessState.Error, "计件结算加载失败", FormatUserFriendlyError(ex)));
         }
     }
 
-    private async Task LoadCurrentSettlementTabCoreAsync()
+    private bool IsSettleCacheFresh(string cacheKey, bool force)
+        => !force && _settleTabCacheAt.TryGetValue(cacheKey, out var at) && (DateTimeOffset.UtcNow - at) < SettleTabCacheTtl;
+
+    private async Task LoadCurrentSettlementTabCoreAsync(long seq, bool force)
     {
-        switch (SettleActiveTab)
+        var tab = SettleActiveTab;
+        var month = SettleBusinessMonth;
+        var cacheKey = $"{tab}|{month}|{(tab == "profiles" ? SettleProfilesQuery : "")}";
+        if (IsSettleCacheFresh(cacheKey, force))
+        {
+            RunOnUi(() =>
+            {
+                _moduleBanners[OaModule.Settle] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                ModuleDataChanged?.Invoke(OaModule.Settle);
+            });
+            return;
+        }
+
+        switch (tab)
         {
             case "my":
             {
@@ -239,6 +373,7 @@ public sealed partial class WorkspaceStore
 
                 RunOnUi(() =>
                 {
+                    if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
                     CurrentMonthPreview = preview;
                     SettlementBatchesFull = batches;
                     SelectedBatchId = targetBatchId;
@@ -264,6 +399,7 @@ public sealed partial class WorkspaceStore
 
                 RunOnUi(() =>
                 {
+                    if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
                     ErrorImportBatches = importsTask.Result?.Data ?? [];
                     QualityActualDeductions = dedTask.Result;
                     if (previewTask.Result != null) CurrentMonthPreview = previewTask.Result;
@@ -284,13 +420,18 @@ public sealed partial class WorkspaceStore
                 var permTask = SafeCallAsync(() => Api.WorkbenchSettlement.ListSupplementPermissionsAsync(businessMonth: SettleBusinessMonth, page: 1, pageSize: 60));
                 var listTask = SafeCallAsync(() => Api.WorkbenchSettlement.ListSupplementsAsync(businessMonth: SettleBusinessMonth, page: 1, pageSize: 80));
                 var diffTask = SafeCallAsync(() => Api.WorkbenchPricing.ListDifficultyClassesAsync(admin: false));
-                await Task.WhenAll(permTask, listTask, diffTask).ConfigureAwait(false);
+                var profTask = WorkbenchProfiles.Count == 0 && IsProfileAdmin
+                    ? SafeCallAsync(() => Api.WorkbenchAdmin.ListProfilesAsync(page: 1, pageSize: 100))
+                    : Task.FromResult<ApiPagedEnvelope<AssetWorkbenchProfileDto>?>(null);
+                await Task.WhenAll(permTask, listTask, diffTask, profTask).ConfigureAwait(false);
 
                 RunOnUi(() =>
                 {
+                    if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
                     SupplementPermissions = permTask.Result?.Data ?? [];
                     SettlementSupplements = listTask.Result?.Data ?? [];
                     if (diffTask.Result is { Count: > 0 } diffs) AssetDifficultyClasses = diffs;
+                    if (profTask.Result?.Data is { Count: > 0 } profs) WorkbenchProfiles = profs;
                     SelectedSupplementIds.Clear();
                     _moduleBanners[OaModule.Settle] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
                     ModuleDataChanged?.Invoke(OaModule.Settle);
@@ -309,6 +450,7 @@ public sealed partial class WorkspaceStore
                 var report = await Api.WorkbenchSettlement.GetSettlementReportAsync(SettleBusinessMonth).ConfigureAwait(false);
                 RunOnUi(() =>
                 {
+                    if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
                     CurrentSettlementReport = report;
                     _moduleBanners[OaModule.Settle] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
                     ModuleDataChanged?.Invoke(OaModule.Settle);
@@ -333,6 +475,7 @@ public sealed partial class WorkspaceStore
 
                 RunOnUi(() =>
                 {
+                    if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
                     PricingDifficultyClasses = diffTask.Result ?? [];
                     PricingMatrixRows = matrixTask.Result?.Data ?? [];
                     PricingDeductionRules = dedTask.Result?.Data ?? [];
@@ -363,14 +506,18 @@ public sealed partial class WorkspaceStore
 
                 RunOnUi(() =>
                 {
+                    if (Volatile.Read(ref _settleTabLoadSeq) != seq) return;
                     WorkbenchProfiles = profTask.Result?.Data ?? [];
                     WorkbenchAuditEvents = evTask.Result?.Data ?? [];
+                    _settleTabCacheAt[cacheKey] = DateTimeOffset.UtcNow;
                     _moduleBanners[OaModule.Settle] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
                     ModuleDataChanged?.Invoke(OaModule.Settle);
                 });
                 break;
             }
         }
+        if (Volatile.Read(ref _settleTabLoadSeq) == seq)
+            _settleTabCacheAt[cacheKey] = DateTimeOffset.UtcNow;
     }
 
     public async Task SelectSettlementBatchAsync(long batchId)
@@ -441,6 +588,7 @@ public sealed partial class WorkspaceStore
             {
                 LastBatchRepricePreview = null;
                 LastBatchRepriceScope = null;
+                InvalidateSettlementCache();
                 ModuleDataChanged?.Invoke(OaModule.Settle);
                 ShowToast($"批量重算完成！共更新 {res?.Updated ?? 0} 条记录（原 {ApiValueHelpers.FormatYuan(res?.OldGross ?? 0)} -> 新 {ApiValueHelpers.FormatYuan(res?.NewGross ?? 0)}）", "checkmark");
             });

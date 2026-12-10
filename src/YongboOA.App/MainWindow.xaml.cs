@@ -45,6 +45,8 @@ public sealed partial class MainWindow : Window
     private bool _lastAuthConnected;
     private string _lastRenderedTabKey = "";
     private OaModule? _lastRenderedModule;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _windowChangeDebounce;
+    private int _lastAppliedRefreshHz;
 
     public MainWindow(WorkspaceStore store, TaskbarBadgeHelper badge)
     {
@@ -134,6 +136,11 @@ public sealed partial class MainWindow : Window
         _store.OpenSettingsRequested += OpenOrFocusSettings;
         _store.LocalFolderPickRequested += () => _ = PickLocalFolderAsync();
         _store.LocalFilesPickRequested += () => _ = PickLocalFilesAsync();
+        _store.NativePreviewRequested += req => UiDispatch.Run(_dq, "MainWindow.NativePreview", () =>
+        {
+            if (Content?.XamlRoot != null)
+                _ = NativeMediaPreviewDialog.ShowAsync(_store, Content.XamlRoot, req);
+        });
         _store.SystemNotificationRequested += (title, body) => _notifier.ShowNotice(title, body, "inbox");
         _store.BadgeCountChanged += count => UiDispatch.Run(_dq, "MainWindow.BadgeCount", () =>
         {
@@ -149,16 +156,23 @@ public sealed partial class MainWindow : Window
         };
 
         TitleBarHost.Loaded += (_, _) => UpdateTitleBarDragRegions();
+        _windowChangeDebounce = _dq.CreateTimer();
+        _windowChangeDebounce.Interval = TimeSpan.FromMilliseconds(140);
+        _windowChangeDebounce.IsRepeating = false;
+        _windowChangeDebounce.Tick += (_, _) =>
+        {
+            ApplyDisplayAndRenderProfile();
+            _badge.RefreshForDpi(Win32WindowHelper.GetHwnd(this));
+            UpdateTitleBarDragRegions();
+        };
         AppWindow.Changed += (_, args) =>
         {
             if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange)
-                UiDispatch.Enqueue(_dq, "MainWindow.DisplayProfile", () =>
-                {
-                    ApplyDisplayAndRenderProfile();
-                    _badge.RefreshForDpi(Win32WindowHelper.GetHwnd(this));
-                    if (args.DidSizeChange || args.DidPresenterChange)
-                        UpdateTitleBarDragRegions();
-                });
+            {
+                // 防抖合并拖拽缩放/移动过程中的高频事件，避免每帧触发 DWM Backdrop 与非客户区重算导致掉帧
+                _windowChangeDebounce?.Stop();
+                _windowChangeDebounce?.Start();
+            }
         };
 
         AppWindow.Closing += (_, args) =>
@@ -177,6 +191,7 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _windowChangeDebounce?.Stop();
             _updater.PropertyChanged -= OnUpdaterPropertyChanged;
             _updater.Dispose();
             _store.Dispose();
@@ -245,6 +260,11 @@ public sealed partial class MainWindow : Window
     {
         if (!_store.IsLiveConnected) return;
         if (_store.ActiveTab.Module != module) return;
+        if (!_store.CanAccessModule(module))
+        {
+            SwitchOrRebuildActiveView(forceRecreate: true, animate: false);
+            return;
+        }
 
         if (ModuleViewHost.Content is PersonnelView people && module == OaModule.People) { people.Reload(); return; }
         if (ModuleViewHost.Content is TaskCenterView tv && module == OaModule.Tasks) { tv.RefreshQueueAndDetail(); return; }
@@ -253,7 +273,7 @@ public sealed partial class MainWindow : Window
         if (ModuleViewHost.Content is ReconLookupView rv && module == OaModule.Recon) { rv.Rebuild(); return; }
         if (ModuleViewHost.Content is SupplyChainView scv && module == OaModule.Goods) { scv.Rebuild(); return; }
         if (ModuleViewHost.Content is HomeWorkbenchView hv && module == OaModule.Work) { hv.Rebuild(); return; }
-        if (ModuleViewHost.Content is AssetWorkbenchView av && module == OaModule.Assets) { av.Rebuild(); return; }
+        if (ModuleViewHost.Content is AssetWorkbenchView av && (module == OaModule.Assets || module == OaModule.Delivery)) { av.Rebuild(); return; }
         if (ModuleViewHost.Content is SettlementWorkbenchView sv && module == OaModule.Settle) { sv.Rebuild(); return; }
         SwitchOrRebuildActiveView(forceRecreate: true, animate: false);
     });
@@ -361,7 +381,11 @@ public sealed partial class MainWindow : Window
     {
         var hwnd = Win32WindowHelper.GetHwnd(this);
         var hz = Win32WindowHelper.GetMonitorRefreshRateHz(hwnd);
-        MotionHelper.Configure(hz, _store.Settings.RenderMode);
+        if (hz != _lastAppliedRefreshHz)
+        {
+            _lastAppliedRefreshHz = hz;
+            MotionHelper.Configure(hz, _store.Settings.RenderMode);
+        }
         Win32WindowHelper.ApplyRenderMode(this, _store.Settings.RenderMode);
     }
 
@@ -446,7 +470,16 @@ public sealed partial class MainWindow : Window
 
     private void TitleBarHost_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateTitleBarDragRegions();
+        // 统一走防抖定时器，不在拖动缩放的每一帧同步调用 SetRegionRects
+        if (_windowChangeDebounce != null)
+        {
+            _windowChangeDebounce.Stop();
+            _windowChangeDebounce.Start();
+        }
+        else
+        {
+            UpdateTitleBarDragRegions();
+        }
     }
 
     private void UpdateTitleBarDragRegions()
@@ -530,7 +563,7 @@ public sealed partial class MainWindow : Window
             var upBtn = FooterActionButton(
                 run > 0 ? $"文件上传中 {run} 项" : $"上传失败 {bad} 项",
                 bad > 0 && run == 0 ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.Gold),
-                () => _store.OpenModule(OaModule.Assets));
+                OpenAssetsOrDelivery);
             FooterLeft.Children.Add(upBtn);
         }
 
@@ -541,7 +574,7 @@ public sealed partial class MainWindow : Window
             FooterLeft.Children.Add(FooterActionButton(
                 dlRun > 0 ? $"下载中 {dlRun} 项" : $"下载失败 {dlBad} 项",
                 dlBad > 0 && dlRun == 0 ? UiHelpers.Brush(p.Bad) : UiHelpers.Brush(p.AccentFg),
-                () => _store.OpenModule(OaModule.Assets)));
+                OpenAssetsOrDelivery));
         }
 
         if (_store.IsLiveConnected && _store.Settings.LanMediaAccelerationEnabled)
@@ -550,7 +583,7 @@ public sealed partial class MainWindow : Window
             FooterLeft.Children.Add(FooterActionButton(
                 _store.LanMediaStatusText,
                 _store.LanMediaStatusText.Contains("已就绪", StringComparison.Ordinal) ? UiHelpers.Brush(p.Good) : UiHelpers.Brush(p.Muted),
-                () => _store.OpenModule(OaModule.Assets)));
+                OpenAssetsOrDelivery));
         }
 
         if (_updater.HasUpdate && _updater.Manifest != null)
@@ -591,10 +624,25 @@ public sealed partial class MainWindow : Window
         return b;
     }
 
+    private void OpenAssetsOrDelivery()
+    {
+        if (_store.CanAccessModule(OaModule.Assets))
+            _store.OpenModule(OaModule.Assets);
+        else if (_store.CanAccessModule(OaModule.Delivery))
+            _store.OpenModule(OaModule.Delivery);
+    }
+
     private void SwitchOrRebuildActiveView(bool forceRecreate, bool animate = true)
     {
         if (!_store.IsLiveConnected) return;
         var tab = _store.ActiveTab;
+        if (!_store.CanAccessModule(tab.Module))
+        {
+            if (tab.Module != OaModule.Work)
+                _store.OpenModule(OaModule.Work);
+            return;
+        }
+
         var mod = tab.Module;
         var tabChanged = _lastRenderedTabKey != tab.Key || _lastRenderedModule != mod;
 
@@ -620,7 +668,8 @@ public sealed partial class MainWindow : Window
             OaModule.Goods => new SupplyChainView(_store),
             OaModule.Approve => new ApproveSplitView(_store),
             OaModule.Tasks => new TaskCenterView(_store),
-            OaModule.Assets => new AssetWorkbenchView(_store),
+            OaModule.Assets => new AssetWorkbenchView(_store, AssetWorkbenchMode.MaterialLibrary),
+            OaModule.Delivery => new AssetWorkbenchView(_store, AssetWorkbenchMode.CustomDelivery),
             OaModule.People => new PersonnelView(_store),
             OaModule.Settle => new SettlementWorkbenchView(_store, Win32WindowHelper.GetHwnd(this)),
             OaModule.Dash => OperationsViews.BuildDashView(_store),
@@ -816,7 +865,9 @@ public sealed partial class MainWindow : Window
                 var idx = (int)e.Key - (int)VirtualKey.Number1;
                 if (idx >= 0 && idx < OaModuleCatalog.All.Count)
                 {
-                    _store.OpenModule(OaModuleCatalog.All[idx].Module);
+                    var target = OaModuleCatalog.All[idx].Module;
+                    if (_store.CanAccessModule(target))
+                        _store.OpenModule(target);
                     e.Handled = true;
                     return;
                 }

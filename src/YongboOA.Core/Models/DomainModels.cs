@@ -1,3 +1,5 @@
+using YongboOA.Core.Api;
+
 namespace YongboOA.Core.Models;
 
 public enum OaModule
@@ -13,7 +15,8 @@ public enum OaModule
     People,
     Dash,
     Inbox,
-    Im
+    Im,
+    Delivery
 }
 
 public sealed record ModuleDescriptor(OaModule Module, string Key, string Title, string Icon, string Group);
@@ -23,24 +26,40 @@ public static class OaModuleCatalog
     public static readonly IReadOnlyList<ModuleDescriptor> All =
     [
         new(OaModule.Work, "work", "工作台", "home", ""),
-        new(OaModule.Orders, "orders", "订单", "list", "查数"),
-        new(OaModule.Recon, "recon", "对账", "scale", "查数"),
-        new(OaModule.Goods, "goods", "供应链 360°", "box", "查数"),
-        new(OaModule.Approve, "approve", "审批", "check", "办事"),
-        new(OaModule.Tasks, "tasks", "设计任务", "todo", "办事"),
-        new(OaModule.Assets, "assets", "设计资产", "img", "办事"),
-        new(OaModule.Settle, "settle", "计件结算", "coin", "办事"),
-        new(OaModule.People, "people", "人事花名册", "people", "组织与经营"),
-        new(OaModule.Dash, "dash", "经营看板", "chart", "组织与经营"),
         new(OaModule.Im, "im", "企业消息", "chat", "沟通"),
+        new(OaModule.Orders, "orders", "订单与履约", "list", "电商与供应链"),
+        new(OaModule.Recon, "recon", "店铺对账与盈亏", "scale", "电商与供应链"),
+        new(OaModule.Goods, "goods", "供应链与库存", "box", "电商与供应链"),
+        new(OaModule.Tasks, "tasks", "设计任务", "todo", "商品视觉与素材"),
+        new(OaModule.Assets, "assets", "成品素材库", "img", "商品视觉与素材"),
+        new(OaModule.Delivery, "delivery", "定制交稿台", "upload", "定制交付与计件"),
+        new(OaModule.Settle, "settle", "计件与结算", "coin", "定制交付与计件"),
+        new(OaModule.Approve, "approve", "财务审批", "check", "中台与管理"),
+        new(OaModule.People, "people", "组织与人员", "people", "中台与管理"),
+        new(OaModule.Dash, "dash", "经营看板", "chart", "中台与管理"),
         new(OaModule.Inbox, "inbox", "通知", "bell", "消息")
     ];
 
-    public static readonly IReadOnlyList<string> Groups = ["", "沟通", "查数", "办事", "组织与经营"];
+    public static readonly IReadOnlyList<string> Groups = ["", "沟通", "电商与供应链", "商品视觉与素材", "定制交付与计件", "中台与管理"];
 
     public static readonly IReadOnlyList<string> Specs = ["60×80 cm", "80×100 cm", "40×60 cm"];
 
     public static ModuleDescriptor Get(OaModule module) => All.First(m => m.Module == module);
+
+    /// <summary>模块对应的应用授权码。工作台、企业消息、通知是基础模块，返回 null。</summary>
+    public static string? AppCodeForModule(OaModule module) => module switch
+    {
+        OaModule.Work or OaModule.Im or OaModule.Inbox => null,
+        OaModule.Orders or OaModule.Recon or OaModule.Dash => AppGrantCodes.CommerceOrders,
+        OaModule.Goods => AppGrantCodes.ScmInventory,
+        OaModule.Tasks => AppGrantCodes.DesignTasks,
+        OaModule.Assets => AppGrantCodes.MaterialLibrary,
+        OaModule.Delivery => AppGrantCodes.CustomDelivery,
+        OaModule.Settle => AppGrantCodes.PieceworkSettlement,
+        OaModule.Approve => AppGrantCodes.FinanceApproval,
+        OaModule.People => AppGrantCodes.OrgManagement,
+        _ => null
+    };
 }
 
 public enum MessageKind
@@ -323,4 +342,378 @@ public sealed class WorkspaceSnapshot
     public List<ApprovalBill> Bills { get; set; } = [];
     public List<UploadItem> Uploads { get; set; } = [];
     public List<NotificationItem> Notifications { get; set; } = [];
+}
+
+/// <summary>八个业务应用的授权码与等级。等级从低到高排列，<c>none</c> 表示不可进入。</summary>
+public static class AppGrantCodes
+{
+    public const string CommerceOrders = "commerce_orders";
+    public const string ScmInventory = "scm_inventory";
+    public const string DesignTasks = "design_tasks";
+    public const string MaterialLibrary = "material_library";
+    public const string CustomDelivery = "custom_delivery";
+    public const string PieceworkSettlement = "piecework_settlement";
+    public const string FinanceApproval = "finance_approval";
+    public const string OrgManagement = "org_management";
+
+    public static readonly IReadOnlyList<string> All =
+    [
+        CommerceOrders,
+        ScmInventory,
+        DesignTasks,
+        MaterialLibrary,
+        CustomDelivery,
+        PieceworkSettlement,
+        FinanceApproval,
+        OrgManagement
+    ];
+
+    public static IReadOnlyList<string> LevelsFor(string appCode) => Canonical(appCode) switch
+    {
+        CommerceOrders => [AppGrantLevels.None, AppGrantLevels.View],
+        ScmInventory => [AppGrantLevels.None, AppGrantLevels.View, AppGrantLevels.Manage],
+        DesignTasks => [AppGrantLevels.None, AppGrantLevels.Requester, AppGrantLevels.Designer, AppGrantLevels.Manager],
+        MaterialLibrary => [AppGrantLevels.None, AppGrantLevels.View, AppGrantLevels.Manage],
+        CustomDelivery => [AppGrantLevels.None, AppGrantLevels.Submit, AppGrantLevels.Manage],
+        PieceworkSettlement => [AppGrantLevels.None, AppGrantLevels.Self, AppGrantLevels.Settlement, AppGrantLevels.Admin],
+        FinanceApproval => [AppGrantLevels.None, AppGrantLevels.Submit, AppGrantLevels.Approve],
+        OrgManagement => [AppGrantLevels.None, AppGrantLevels.Hr, AppGrantLevels.Executive, AppGrantLevels.Super],
+        _ => [AppGrantLevels.None]
+    };
+
+    public static bool IsGranted(string? level)
+        => !string.IsNullOrWhiteSpace(level)
+           && !string.Equals(level.Trim(), AppGrantLevels.None, StringComparison.OrdinalIgnoreCase);
+
+    internal static string Canonical(string? appCode)
+    {
+        if (string.IsNullOrWhiteSpace(appCode)) return "";
+        var trimmed = appCode.Trim();
+        foreach (var code in All)
+        {
+            if (string.Equals(code, trimmed, StringComparison.OrdinalIgnoreCase))
+                return code;
+        }
+        return trimmed;
+    }
+}
+
+public static class AppGrantLevels
+{
+    public const string None = "none";
+    public const string View = "view";
+    public const string Manage = "manage";
+    public const string Requester = "requester";
+    public const string Designer = "designer";
+    public const string Manager = "manager";
+    public const string Submit = "submit";
+    public const string Self = "self";
+    public const string Settlement = "settlement";
+    public const string Admin = "admin";
+    public const string Approve = "approve";
+    public const string Hr = "hr";
+    public const string Executive = "executive";
+    public const string Super = "super";
+}
+
+/// <summary>当前账号生效的应用等级与数据可见范围。</summary>
+public sealed class AppGrantEvaluation
+{
+    public AppGrantEvaluation(Dictionary<string, string> apps, DataVisibilityDto visibility)
+    {
+        Apps = apps;
+        Visibility = visibility;
+    }
+
+    public Dictionary<string, string> Apps { get; }
+    public DataVisibilityDto Visibility { get; }
+}
+
+/// <summary>
+/// 由会话身份计算生效授权。actor.GrantedApps 非空时整体覆盖等级；
+/// 为空时按超级管理员、运营、设计师、交稿、仓储只读、结算以及旧版动作回推。
+/// </summary>
+public static class AppGrantEvaluator
+{
+    public static AppGrantEvaluation Evaluate(
+        OaActorDto? actor,
+        FrontendAccessDto? access = null,
+        AssetWorkbenchBootstrapDto? bootstrap = null)
+    {
+        var explicitApps = actor?.GrantedApps;
+        var hasExplicit = explicitApps != null && explicitApps.Count > 0;
+        var apps = hasExplicit ? FromExplicit(explicitApps!) : DeriveApps(actor, access, bootstrap);
+        var visibility = actor?.DataVisibility != null
+            ? NormalizeVisibility(actor.DataVisibility)
+            : DeriveVisibility(actor, access, bootstrap);
+        return new AppGrantEvaluation(apps, visibility);
+    }
+
+    private static Dictionary<string, string> BlankApps()
+    {
+        var apps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var code in AppGrantCodes.All)
+            apps[code] = AppGrantLevels.None;
+        return apps;
+    }
+
+    private static Dictionary<string, string> FromExplicit(Dictionary<string, string> granted)
+    {
+        var apps = BlankApps();
+        foreach (var pair in granted)
+        {
+            var code = AppGrantCodes.Canonical(pair.Key);
+            if (string.IsNullOrEmpty(code)) continue;
+            apps[code] = string.IsNullOrWhiteSpace(pair.Value)
+                ? AppGrantLevels.None
+                : pair.Value.Trim().ToLowerInvariant();
+        }
+        return apps;
+    }
+
+    private static Dictionary<string, string> DeriveApps(
+        OaActorDto? actor,
+        FrontendAccessDto? access,
+        AssetWorkbenchBootstrapDto? bootstrap)
+    {
+        var apps = BlankApps();
+        foreach (var role in CollectRoles(actor, access, bootstrap))
+            ApplyRole(apps, role);
+
+        if (HasAction(actor, access, bootstrap, "finance.approve") || HasAction(actor, access, bootstrap, "finance.review"))
+            Raise(apps, AppGrantCodes.FinanceApproval, AppGrantLevels.Approve);
+        else if (HasAction(actor, access, bootstrap, "finance.submit") || HasAction(actor, access, bootstrap, "finance.create"))
+            Raise(apps, AppGrantCodes.FinanceApproval, AppGrantLevels.Submit);
+
+        if (HasAction(actor, access, bootstrap, "people.manage"))
+            Raise(apps, AppGrantCodes.OrgManagement, AppGrantLevels.Hr);
+
+        if (HasCap(bootstrap, "client_materials.manage") || HasCap(bootstrap, "asset.publish"))
+            Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.Manage);
+
+        return apps;
+    }
+
+    private static void ApplyRole(Dictionary<string, string> apps, string role)
+    {
+        switch (role)
+        {
+            case "super_admin":
+            case "superadmin":
+                Raise(apps, AppGrantCodes.CommerceOrders, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.ScmInventory, AppGrantLevels.Manage);
+                Raise(apps, AppGrantCodes.DesignTasks, AppGrantLevels.Manager);
+                Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.Manage);
+                Raise(apps, AppGrantCodes.CustomDelivery, AppGrantLevels.Manage);
+                Raise(apps, AppGrantCodes.PieceworkSettlement, AppGrantLevels.Admin);
+                Raise(apps, AppGrantCodes.FinanceApproval, AppGrantLevels.Approve);
+                Raise(apps, AppGrantCodes.OrgManagement, AppGrantLevels.Super);
+                break;
+            case "operations":
+            case "operator":
+            case "ops":
+                Raise(apps, AppGrantCodes.CommerceOrders, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.ScmInventory, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.DesignTasks, AppGrantLevels.Requester);
+                Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.FinanceApproval, AppGrantLevels.Submit);
+                break;
+            case "designer":
+            case "design":
+                Raise(apps, AppGrantCodes.DesignTasks, AppGrantLevels.Designer);
+                Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.PieceworkSettlement, AppGrantLevels.Self);
+                break;
+            case "asset_submitter":
+                Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.CustomDelivery, AppGrantLevels.Submit);
+                Raise(apps, AppGrantCodes.PieceworkSettlement, AppGrantLevels.Self);
+                break;
+            case "warehouse_asset_reader":
+            case "warehouse":
+                Raise(apps, AppGrantCodes.ScmInventory, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.View);
+                break;
+            case "asset_settlement":
+                Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.View);
+                Raise(apps, AppGrantCodes.PieceworkSettlement, AppGrantLevels.Settlement);
+                break;
+            case "asset_manager":
+                Raise(apps, AppGrantCodes.MaterialLibrary, AppGrantLevels.Manage);
+                Raise(apps, AppGrantCodes.CustomDelivery, AppGrantLevels.Manage);
+                break;
+            case "asset_template_admin":
+                Raise(apps, AppGrantCodes.PieceworkSettlement, AppGrantLevels.Settlement);
+                break;
+            case "purchase":
+                Raise(apps, AppGrantCodes.ScmInventory, AppGrantLevels.Manage);
+                break;
+            case "finance":
+                Raise(apps, AppGrantCodes.FinanceApproval, AppGrantLevels.Approve);
+                break;
+            case "hr":
+            case "hr_admin":
+                Raise(apps, AppGrantCodes.OrgManagement, AppGrantLevels.Hr);
+                if (role == "hr_admin")
+                    Raise(apps, AppGrantCodes.PieceworkSettlement, AppGrantLevels.Settlement);
+                break;
+            case "executive":
+                Raise(apps, AppGrantCodes.OrgManagement, AppGrantLevels.Executive);
+                Raise(apps, AppGrantCodes.CommerceOrders, AppGrantLevels.View);
+                break;
+        }
+    }
+
+    private static DataVisibilityDto DeriveVisibility(
+        OaActorDto? actor,
+        FrontendAccessDto? access,
+        AssetWorkbenchBootstrapDto? bootstrap)
+    {
+        var shop = 0;
+        var people = 0;
+        var cost = false;
+        foreach (var role in CollectRoles(actor, access, bootstrap))
+        {
+            switch (role)
+            {
+                case "super_admin":
+                case "superadmin":
+                    shop = Math.Max(shop, 2);
+                    people = Math.Max(people, 2);
+                    cost = true;
+                    break;
+                case "executive":
+                    shop = Math.Max(shop, 2);
+                    people = Math.Max(people, 2);
+                    cost = true;
+                    break;
+                case "operations":
+                case "operator":
+                case "ops":
+                    shop = Math.Max(shop, 1);
+                    cost = true;
+                    break;
+                case "warehouse_asset_reader":
+                case "warehouse":
+                    shop = Math.Max(shop, 1);
+                    break;
+                case "asset_settlement":
+                case "hr":
+                case "hr_admin":
+                    people = Math.Max(people, 1);
+                    break;
+            }
+        }
+
+        if (access?.IsDepartmentAdmin == true || HasAction(actor, access, bootstrap, "people.manage"))
+            people = Math.Max(people, 1);
+
+        var settlementVisible = bootstrap?.Profile?.SettlementVisible != false;
+        return new DataVisibilityDto
+        {
+            ShopScopeMode = shop switch { 2 => "all", 1 => "assigned", _ => "none" },
+            CanViewCost = cost,
+            SettlementVisible = settlementVisible,
+            PeopleScope = people switch { 2 => "company", 1 => "department", _ => "self" }
+        };
+    }
+
+    private static DataVisibilityDto NormalizeVisibility(DataVisibilityDto source)
+    {
+        var shop = (source.ShopScopeMode ?? "").Trim().ToLowerInvariant();
+        if (shop is not ("none" or "assigned" or "all")) shop = "assigned";
+        var people = (source.PeopleScope ?? "").Trim().ToLowerInvariant();
+        if (people is not ("self" or "department" or "company")) people = "self";
+        return new DataVisibilityDto
+        {
+            ShopScopeMode = shop,
+            CanViewCost = source.CanViewCost,
+            SettlementVisible = source.SettlementVisible,
+            PeopleScope = people
+        };
+    }
+
+    private static HashSet<string> CollectRoles(
+        OaActorDto? actor,
+        FrontendAccessDto? access,
+        AssetWorkbenchBootstrapDto? bootstrap)
+    {
+        var roles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddMany(IEnumerable<string>? values)
+        {
+            if (values == null) return;
+            foreach (var value in values)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                    roles.Add(value.Trim().ToLowerInvariant());
+            }
+        }
+
+        AddMany(actor?.Roles);
+        AddMany(access?.Roles);
+        AddMany(bootstrap?.Access?.AssetRoles);
+        if (actor?.SuperAdmin == true || access?.IsSuperAdmin == true)
+            roles.Add("super_admin");
+        if (bootstrap?.IsAdmin == true || bootstrap?.Access?.IsAdminShell == true)
+            roles.Add("asset_manager");
+        return roles;
+    }
+
+    private static bool HasAction(OaActorDto? actor, FrontendAccessDto? access, AssetWorkbenchBootstrapDto? bootstrap, string key)
+    {
+        if (actor?.Actions != null)
+        {
+            foreach (var pair in actor.Actions)
+            {
+                if (pair.Value && string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        if (access?.Actions != null && access.Actions.Any(item => string.Equals(item, key, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        return HasCap(bootstrap, key);
+    }
+
+    private static bool HasCap(AssetWorkbenchBootstrapDto? bootstrap, string key)
+    {
+        if (bootstrap?.Capabilities != null && bootstrap.Capabilities.Any(item => string.Equals(item, key, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        var nested = bootstrap?.Access?.Capabilities;
+        return nested != null && nested.Any(item => string.Equals(item, key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void Raise(Dictionary<string, string> apps, string appCode, string level)
+    {
+        var current = apps.TryGetValue(appCode, out var existing) ? existing : AppGrantLevels.None;
+        apps[appCode] = MaxLevel(appCode, current, level);
+    }
+
+    private static string MaxLevel(string appCode, string left, string right)
+    {
+        var order = AppGrantCodes.LevelsFor(appCode);
+        var leftRank = Rank(order, left);
+        var rightRank = Rank(order, right);
+        return leftRank >= rightRank ? CanonicalLevel(order, left) : CanonicalLevel(order, right);
+    }
+
+    private static int Rank(IReadOnlyList<string> order, string level)
+    {
+        for (var i = 0; i < order.Count; i++)
+        {
+            if (string.Equals(order[i], level, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return 0;
+    }
+
+    private static string CanonicalLevel(IReadOnlyList<string> order, string level)
+    {
+        foreach (var item in order)
+        {
+            if (string.Equals(item, level, StringComparison.OrdinalIgnoreCase))
+                return item;
+        }
+        return string.IsNullOrWhiteSpace(level) ? AppGrantLevels.None : level.Trim().ToLowerInvariant();
+    }
 }

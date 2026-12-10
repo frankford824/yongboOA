@@ -930,9 +930,14 @@ public static class ApprovalTemplateEditorModal
             }
         });
 
-        var dateBox = new TextBox { Header = "实付日期", Text = dateText, PlaceholderText = "YYYY-MM-DD" };
-        dateBox.TextChanged += (_, _) => dateText = dateBox.Text;
-        root.Children.Add(dateBox);
+        var datePicker = UiHelpers.CreateDatePicker(
+            dateText,
+            p,
+            header: "实付日期",
+            placeholder: "选择实付日期",
+            defaultToToday: true,
+            onChanged: d => dateText = d);
+        root.Children.Add(datePicker);
 
         var amtBox = new TextBox { Header = "实付金额（元）", Text = amountText, FontFamily = FontCatalog.MonospaceFont };
         amtBox.TextChanged += (_, _) => amountText = amtBox.Text;

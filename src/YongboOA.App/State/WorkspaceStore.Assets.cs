@@ -7,7 +7,8 @@ using YongboOA.Core.Models;
 namespace YongboOA.App.State;
 
 /// <summary>
-/// 统一「设计资产」域状态管理（5 大子工作台 + 完整上传提交闭环 + 压缩包浏览 + 全站搜索 + 下载中心 + 内网加速）。
+/// 成品素材库与定制交稿台共用的资产域状态（目录浏览、上传提交、压缩包、全站搜索、下载中心、内网加速）。
+/// 两个界面共用 <see cref="AssetsActiveTab"/> / <see cref="AssetsDriveZone"/>，进入时用 Ensure* 收回对方的 Tab。
 /// </summary>
 public sealed partial class WorkspaceStore
 {
@@ -47,13 +48,189 @@ public sealed partial class WorkspaceStore
     public List<WorkbenchUploadDirectoryDto> AdminUploadDirectories { get; private set; } = [];
     public List<DifficultyClassDto> AssetDifficultyClasses { get; private set; } = [];
 
-    // ---- 下载中心与内网加速 ----
+    // ---- 下载中心、缩略图二级本地缓存与内网加速 ----
     public List<DownloadTransferItem> Downloads { get; private set; } = [];
     public bool LanMediaProbing { get; private set; }
     public string LanMediaStatusText { get; private set; } = "云端直连";
+    private readonly SemaphoreSlim _thumbLoadSlots = new(8, 8);
     public event Action? DownloadsTicked;
     public event Action? LocalFilesPickRequested;
     public event Action<string, List<UploadedSessionItem>, string?, string?, string?>? MonthRolloverConfirmRequested;
+
+    public static string DriveThumbKey(long fileId) => $"drive:{fileId}";
+    public static string MaterialThumbKey(SystemAssetRowDto mat) => $"mat:{mat.SourceType}:{mat.Id}:{mat.ResourceId}";
+    public static string ClientMaterialThumbKey(long materialId) => $"cm:{materialId}";
+    public static string UrlThumbKey(string url) => $"url:{url}";
+
+    public bool TryGetCachedDriveThumb(long fileId, out byte[]? bytes) => LocalMediaCache.TryGetMemoryThumb(DriveThumbKey(fileId), out bytes);
+    public bool TryGetCachedMaterialThumb(SystemAssetRowDto mat, out byte[]? bytes) => LocalMediaCache.TryGetMemoryThumb(MaterialThumbKey(mat), out bytes);
+    public bool TryGetCachedClientMaterialThumb(long materialId, out byte[]? bytes) => LocalMediaCache.TryGetMemoryThumb(ClientMaterialThumbKey(materialId), out bytes);
+    public bool TryGetCachedUrlThumb(string url, out byte[]? bytes) => LocalMediaCache.TryGetMemoryThumb(UrlThumbKey(url), out bytes);
+
+    public static bool CanAttemptDriveThumb(WorkbenchDriveFileFullDto f)
+    {
+        var ext = Path.GetExtension(f.OriginalFilename).ToLowerInvariant();
+        if (ext is ".psb" or ".psd")
+            return f.PreviewStatus is "ready" or "pending" or "processing";
+        var mime = (f.MimeType ?? "").ToLowerInvariant();
+        if (mime == "application/pdf") return true;
+        if (mime.StartsWith("image/", StringComparison.Ordinal))
+            return !mime.Contains("photoshop", StringComparison.Ordinal) && !mime.Contains("vnd.adobe", StringComparison.Ordinal);
+        return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp" or ".pdf";
+    }
+
+    public static bool CanAttemptMaterialThumb(SystemAssetRowDto mat)
+    {
+        if (!string.IsNullOrWhiteSpace(mat.PreviewUrl) || mat.PreviewAvailable) return true;
+        var mime = (mat.MimeType ?? "").ToLowerInvariant();
+        if (mime.StartsWith("image/", StringComparison.Ordinal) || mime == "application/pdf") return true;
+        var name = mat.OriginalFilename ?? mat.FileName ?? mat.DisplayTitle ?? "";
+        var ext = Path.GetExtension(name).ToLowerInvariant();
+        return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp" or ".tif" or ".tiff" or ".psd" or ".psb" or ".pdf";
+    }
+
+    public static bool CanAttemptClientMaterialThumb(ClientMaterialRowDto mat)
+    {
+        if (mat.PreviewAvailable) return true;
+        var mime = (mat.MimeTypeSnapshot ?? "").ToLowerInvariant();
+        if (mime.StartsWith("image/", StringComparison.Ordinal) || mime == "application/pdf") return true;
+        var ext = Path.GetExtension(mat.FilenameSnapshot ?? "").ToLowerInvariant();
+        return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp" or ".psd" or ".psb" or ".pdf";
+    }
+
+    private async Task<byte[]?> FetchAndNormalizeThumbAsync(string cacheKey, string? url, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            LocalMediaCache.PutThumb(cacheKey, null);
+            return null;
+        }
+        var raw = await Api.Transfer.DownloadPreviewImageBytesAsync(url!, maxBytes: 24 * 1024 * 1024, ct: ct).ConfigureAwait(false);
+        if (raw is not { Length: > 0 })
+        {
+            LocalMediaCache.PutThumb(cacheKey, null);
+            return null;
+        }
+        // 如果是原始 PDF 字节流，调用 WinRT PdfDocument 把第 1 页直接渲染成高清 PNG 缩略图并落盘！
+        if (LocalMediaCache.LooksLikePdf(raw))
+        {
+            var png = await LocalMediaCache.TryRenderPdfFirstPagePngAsync(raw, 360).ConfigureAwait(false);
+            LocalMediaCache.PutThumb(cacheKey, png);
+            return png;
+        }
+        LocalMediaCache.PutThumb(cacheKey, raw);
+        return raw;
+    }
+
+    public async Task<byte[]?> LoadDriveThumbBytesAsync(WorkbenchDriveFileFullDto file, CancellationToken ct = default)
+    {
+        var key = DriveThumbKey(file.Id);
+        if (LocalMediaCache.TryGetThumb(key, out var cached)) return cached;
+        if (!CanAttemptDriveThumb(file))
+        {
+            LocalMediaCache.PutThumb(key, null);
+            return null;
+        }
+        try
+        {
+            await _thumbLoadSlots.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (LocalMediaCache.TryGetThumb(key, out var again)) return again;
+                var prev = await Api.Workbench.GetFilePreviewAsync(file.Id, ct).ConfigureAwait(false);
+                var url = !string.IsNullOrWhiteSpace(prev?.PreviewUrl) ? prev!.PreviewUrl : prev?.DownloadUrl;
+                return await FetchAndNormalizeThumbAsync(key, url, ct).ConfigureAwait(false);
+            }
+            finally { _thumbLoadSlots.Release(); }
+        }
+        catch { return null; }
+    }
+
+    public async Task<byte[]?> LoadMaterialThumbBytesAsync(SystemAssetRowDto mat, CancellationToken ct = default)
+    {
+        var key = MaterialThumbKey(mat);
+        if (LocalMediaCache.TryGetThumb(key, out var cached)) return cached;
+        if (!CanAttemptMaterialThumb(mat))
+        {
+            LocalMediaCache.PutThumb(key, null);
+            return null;
+        }
+        try
+        {
+            await _thumbLoadSlots.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (LocalMediaCache.TryGetThumb(key, out var again)) return again;
+                var url = mat.PreviewUrl;
+                if (string.IsNullOrWhiteSpace(url))
+                {
+                    MediaDeliveryInfoDto? info = null;
+                    if (!string.IsNullOrWhiteSpace(mat.ResourceId) && string.Equals(mat.SourceType, "external", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { info = await Api.AssetResources.PreviewExternalAssetAsync(mat.ResourceId!, "thumbnail", ct).ConfigureAwait(false); } catch { }
+                    }
+                    else if (mat.Id > 0)
+                    {
+                        try { info = await Api.AssetResources.PreviewSystemAssetAsync(mat.Id, "thumbnail", ct).ConfigureAwait(false); } catch { }
+                        if (string.IsNullOrWhiteSpace(info?.DownloadUrl))
+                        {
+                            try { info = await Api.AssetResources.PreviewSystemAssetAsync(mat.Id, "preview", ct).ConfigureAwait(false); } catch { }
+                        }
+                    }
+                    url = info?.DownloadUrl;
+                }
+                return await FetchAndNormalizeThumbAsync(key, url, ct).ConfigureAwait(false);
+            }
+            finally { _thumbLoadSlots.Release(); }
+        }
+        catch { return null; }
+    }
+
+    public async Task<byte[]?> LoadClientMaterialThumbBytesAsync(ClientMaterialRowDto mat, CancellationToken ct = default)
+    {
+        var key = ClientMaterialThumbKey(mat.Id);
+        if (LocalMediaCache.TryGetThumb(key, out var cached)) return cached;
+        if (!CanAttemptClientMaterialThumb(mat))
+        {
+            LocalMediaCache.PutThumb(key, null);
+            return null;
+        }
+        try
+        {
+            await _thumbLoadSlots.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (LocalMediaCache.TryGetThumb(key, out var again)) return again;
+                MediaDeliveryInfoDto? info = null;
+                try { info = await Api.AssetResources.PreviewClientMaterialAsync(mat.Id, "thumbnail", ct).ConfigureAwait(false); } catch { }
+                if (string.IsNullOrWhiteSpace(info?.DownloadUrl))
+                {
+                    try { info = await Api.AssetResources.PreviewClientMaterialAsync(mat.Id, "preview", ct).ConfigureAwait(false); } catch { }
+                }
+                return await FetchAndNormalizeThumbAsync(key, info?.DownloadUrl, ct).ConfigureAwait(false);
+            }
+            finally { _thumbLoadSlots.Release(); }
+        }
+        catch { return null; }
+    }
+
+    public async Task<byte[]?> LoadUrlThumbBytesAsync(string url, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var key = UrlThumbKey(url);
+        if (LocalMediaCache.TryGetThumb(key, out var cached)) return cached;
+        try
+        {
+            await _thumbLoadSlots.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (LocalMediaCache.TryGetThumb(key, out var again)) return again;
+                return await FetchAndNormalizeThumbAsync(key, url, ct).ConfigureAwait(false);
+            }
+            finally { _thumbLoadSlots.Release(); }
+        }
+        catch { return null; }
+    }
 
     // ---- 统一权限能力检查（主站 + 工作台双源合并） ----
     public bool HasWorkbenchAccess =>
@@ -90,6 +267,57 @@ public sealed partial class WorkspaceStore
     public bool CanPublishClientMaterials =>
         IsWorkbenchAdmin || HasWorkbenchRole("asset_manager", "super_admin") || HasWorkbenchCapability("asset.publish", "client_materials.manage");
 
+    /// <summary>成品素材库「管理」或原工作台发布权，可上架/下架/移除客户端素材。</summary>
+    public bool CanGovernClientMaterials =>
+        CanPublishClientMaterials
+        || string.Equals(GetAppAccessLevel(AppGrantCodes.MaterialLibrary), AppGrantLevels.Manage, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>资产管理员，或定制交稿台「管理」，可配置交稿目录。</summary>
+    public bool CanConfigureUploadDirectories =>
+        CanManageUploadDirectories
+        || string.Equals(GetAppAccessLevel(AppGrantCodes.CustomDelivery), AppGrantLevels.Manage, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 进入成品素材库时，把交稿台专属 Tab/分区收回。
+    /// 不触发 ModuleDataChanged，由视图在状态真正变化后刷新一次，避免重建循环。
+    /// </summary>
+    public void EnsureMaterialLibraryMode()
+    {
+        var tab = AssetsActiveTab;
+        var zone = AssetsDriveZone;
+        var librarySurface = string.Equals(tab, "sku", StringComparison.Ordinal)
+            || (string.Equals(tab, "drive", StringComparison.Ordinal)
+                && zone is "materials" or "client_materials" or "overview_search");
+        if (librarySurface) return;
+
+        if (!HasWorkbenchAccess)
+            AssetsActiveTab = "sku";
+        else
+        {
+            AssetsActiveTab = "drive";
+            AssetsDriveZone = "materials";
+        }
+        SelectedDriveFileIds.Clear();
+    }
+
+    /// <summary>
+    /// 进入定制交稿台时，把成品素材库专属 Tab/分区收回。
+    /// 不触发 ModuleDataChanged，由视图在状态真正变化后刷新一次，避免重建循环。
+    /// </summary>
+    public void EnsureCustomDeliveryMode()
+    {
+        var tab = AssetsActiveTab;
+        var zone = AssetsDriveZone;
+        var deliverySurface = tab is "upload" or "ledger" or "dirs"
+            || (string.Equals(tab, "drive", StringComparison.Ordinal)
+                && string.Equals(zone, "upload_dirs", StringComparison.Ordinal));
+        if (deliverySurface) return;
+
+        AssetsActiveTab = "drive";
+        AssetsDriveZone = "upload_dirs";
+        SelectedDriveFileIds.Clear();
+    }
+
     public (int Running, int Failed, int Done) DownloadSummary => (
         Downloads.Count(d => d.State == "下载中"),
         Downloads.Count(d => d.State == "失败"),
@@ -97,10 +325,17 @@ public sealed partial class WorkspaceStore
 
     public void RequestLocalFilesPick() => LocalFilesPickRequested?.Invoke();
 
+    private void ClearAssetsErrorBanner()
+    {
+        if (_moduleBanners.TryGetValue(OaModule.Assets, out var cur) && cur.State == ModuleAccessState.Error)
+            _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+    }
+
     public void SetAssetsActiveTab(string tab)
     {
         if (AssetsActiveTab == tab) return;
         AssetsActiveTab = tab;
+        ClearAssetsErrorBanner();
         ModuleDataChanged?.Invoke(OaModule.Assets);
         _ = RefreshActiveAssetsTabAsync();
     }
@@ -110,16 +345,22 @@ public sealed partial class WorkspaceStore
         if (AssetsDriveZone == zone) return;
         AssetsDriveZone = zone;
         SelectedDriveFileIds.Clear();
+        ClearAssetsErrorBanner();
         ModuleDataChanged?.Invoke(OaModule.Assets);
         _ = RefreshActiveAssetsTabAsync();
     }
 
     public void SetAssetsBrowseDirectory(long? dirId, bool unassigned = false)
     {
+        AssetsActiveTab = "drive";
+        AssetsDriveZone = "upload_dirs";
         AssetsBrowseDirectoryId = unassigned ? null : dirId;
         AssetsBrowseUnassigned = unassigned;
         AssetsDriveFolderPath = "";
+        AssetsSearchQuery = "";
         SelectedDriveFileIds.Clear();
+        ClearAssetsErrorBanner();
+        ModuleDataChanged?.Invoke(OaModule.Assets);
         _ = RefreshActiveAssetsTabAsync();
     }
 
@@ -127,12 +368,16 @@ public sealed partial class WorkspaceStore
     {
         AssetsDriveFolderPath = path ?? "";
         SelectedDriveFileIds.Clear();
+        ClearAssetsErrorBanner();
+        ModuleDataChanged?.Invoke(OaModule.Assets);
         _ = RefreshActiveAssetsTabAsync();
     }
 
     public void NavigateMaterialFolder(string path)
     {
         AssetsMaterialPath = path ?? "";
+        ClearAssetsErrorBanner();
+        ModuleDataChanged?.Invoke(OaModule.Assets);
         _ = RefreshActiveAssetsTabAsync();
     }
 
@@ -202,9 +447,30 @@ public sealed partial class WorkspaceStore
         }
     }
 
-    public async Task RefreshUnifiedAssetsWorkbenchAsync()
+    // ---- 目录浏览短时内存缓存（60s TTL）与元数据字典缓存（180s TTL），显著降低服务端 DB 查询压力 ----
+    private static readonly TimeSpan AssetsDirBrowseCacheTtl = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan AssetsMetaCacheTtl = TimeSpan.FromSeconds(180);
+    private DateTimeOffset _assetsMetaLoadedAt = DateTimeOffset.MinValue;
+    private readonly ConcurrentDictionary<string, (List<WorkbenchDriveFolderDto> Folders, List<WorkbenchDriveFileFullDto> Files, DateTimeOffset At)> _driveBrowseCache = new();
+    private readonly ConcurrentDictionary<string, (List<MaterialFolderRowDto> Folders, List<SystemAssetRowDto> Files, DateTimeOffset At)> _materialBrowseCache = new();
+    private readonly ConcurrentDictionary<string, (List<ClientMaterialRowDto> Items, List<WorkbenchBatchJobDto> Jobs, DateTimeOffset At)> _clientMaterialsCache = new();
+    private readonly ConcurrentDictionary<string, (List<TaskAssetGroupDto> Items, DateTimeOffset At)> _skuGroupsCache = new();
+
+    /// <summary>清空资产中心目录与列表缓存（手动点刷新、上传、重命名、移动、删除、上下架或切账号时调用）。</summary>
+    public void InvalidateAssetsBrowseCache(bool includeMeta = false)
+    {
+        _driveBrowseCache.Clear();
+        _materialBrowseCache.Clear();
+        _clientMaterialsCache.Clear();
+        _skuGroupsCache.Clear();
+        if (includeMeta) _assetsMetaLoadedAt = DateTimeOffset.MinValue;
+    }
+
+    public async Task RefreshUnifiedAssetsWorkbenchAsync(bool force = false)
     {
         if (!IsLiveConnected) return;
+        if (force) InvalidateAssetsBrowseCache(includeMeta: true);
+
         Api.MediaDelivery.LanEnabled = Settings.LanMediaAccelerationEnabled;
         LanMediaStatusText = Settings.LanMediaAccelerationEnabled
             ? (Api.MediaDelivery.LastProbeAvailable ? "内网高速已就绪" : "内网加速已开启")
@@ -223,36 +489,44 @@ public sealed partial class WorkspaceStore
                 AssetsActiveTab = "sku";
             }
 
-            SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(ModuleAccessState.Loading, "正在同步设计资产数据..."));
+            var metaFresh = !force
+                && DriveDirectories.Count > 0
+                && (DateTimeOffset.UtcNow - _assetsMetaLoadedAt) < AssetsMetaCacheTtl;
 
-            var uploadDirsTask = workbenchReady
-                ? SafeCallAsync(() => Api.Workbench.ListUploadDirectoriesAsync())
-                : Task.FromResult<List<WorkbenchUploadDirectoryDto>?>([]);
-            var driveDirsTask = workbenchReady
-                ? SafeCallAsync(() => Api.Workbench.ListDriveDirectoriesAsync())
-                : Task.FromResult<List<WorkbenchDriveDirectoryDto>?>([]);
-            var diffTask = workbenchReady
-                ? SafeCallAsync(() => Api.WorkbenchPricing.ListDifficultyClassesAsync(admin: false))
-                : Task.FromResult<List<DifficultyClassDto>?>([]);
-
-            await Task.WhenAll(uploadDirsTask, driveDirsTask, diffTask).ConfigureAwait(false);
-
-            var uDirs = uploadDirsTask.Result ?? [];
-            var dDirs = driveDirsTask.Result ?? [];
-            var diffs = diffTask.Result ?? [];
-
-            RunOnUi(() =>
+            if (!metaFresh)
             {
-                _uploadDirectories = uDirs;
-                DriveDirectories = dDirs;
-                AssetDifficultyClasses = diffs;
-                if (ActiveUploadDirectoryId == null && uDirs.Count > 0)
-                    ActiveUploadDirectoryId = uDirs[0].Id;
-                if (string.IsNullOrWhiteSpace(AssetsUploadDifficultyClass) && diffs.Count > 0)
-                    AssetsUploadDifficultyClass = diffs[0].Code;
-            });
+                SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(ModuleAccessState.Loading, "正在同步设计资产数据..."));
 
-            await LoadCurrentAssetsTabCoreAsync(workbenchReady).ConfigureAwait(false);
+                var uploadDirsTask = workbenchReady
+                    ? SafeCallAsync(() => Api.Workbench.ListUploadDirectoriesAsync())
+                    : Task.FromResult<List<WorkbenchUploadDirectoryDto>?>([]);
+                var driveDirsTask = workbenchReady
+                    ? SafeCallAsync(() => Api.Workbench.ListDriveDirectoriesAsync())
+                    : Task.FromResult<List<WorkbenchDriveDirectoryDto>?>([]);
+                var diffTask = workbenchReady
+                    ? SafeCallAsync(() => Api.WorkbenchPricing.ListDifficultyClassesAsync(admin: false))
+                    : Task.FromResult<List<DifficultyClassDto>?>([]);
+
+                await Task.WhenAll(uploadDirsTask, driveDirsTask, diffTask).ConfigureAwait(false);
+
+                var uDirs = uploadDirsTask.Result ?? [];
+                var dDirs = driveDirsTask.Result ?? [];
+                var diffs = diffTask.Result ?? [];
+
+                RunOnUi(() =>
+                {
+                    _uploadDirectories = uDirs;
+                    DriveDirectories = dDirs;
+                    AssetDifficultyClasses = diffs;
+                    if (ActiveUploadDirectoryId == null && uDirs.Count > 0)
+                        ActiveUploadDirectoryId = uDirs[0].Id;
+                    if (string.IsNullOrWhiteSpace(AssetsUploadDifficultyClass) && diffs.Count > 0)
+                        AssetsUploadDifficultyClass = diffs[0].Code;
+                });
+                _assetsMetaLoadedAt = DateTimeOffset.UtcNow;
+            }
+
+            await LoadCurrentAssetsTabCoreAsync(workbenchReady, force).ConfigureAwait(false);
             _moduleLastLoaded[OaModule.Assets] = DateTimeOffset.UtcNow;
         }
         catch (YongboApiException ex)
@@ -271,38 +545,59 @@ public sealed partial class WorkspaceStore
         }
     }
 
-    public async Task RefreshActiveAssetsTabAsync()
+    private long _assetsTabLoadSeq;
+
+    public async Task RefreshActiveAssetsTabAsync(bool force = false)
     {
         if (!IsLiveConnected) return;
+        if (force) InvalidateAssetsBrowseCache(includeMeta: false);
+        var seq = Interlocked.Increment(ref _assetsTabLoadSeq);
         try
         {
             var entryState = LiveSession?.WorkbenchEntry?.State;
             var workbenchReady = string.IsNullOrEmpty(entryState) || string.Equals(entryState, "ready", StringComparison.OrdinalIgnoreCase);
-            await LoadCurrentAssetsTabCoreAsync(workbenchReady).ConfigureAwait(false);
+            await LoadCurrentAssetsTabCoreAsync(workbenchReady, force).ConfigureAwait(false);
         }
         catch (YongboApiException ex)
         {
+            if (Volatile.Read(ref _assetsTabLoadSeq) != seq) return;
             CrashLogger.Log("WorkspaceStore.RefreshActiveAssetsTab", ex);
             SetModuleErrorBanner(OaModule.Assets, ex);
         }
         catch (Exception ex)
         {
+            if (Volatile.Read(ref _assetsTabLoadSeq) != seq) return;
             CrashLogger.Log("WorkspaceStore.RefreshActiveAssetsTab", ex);
             SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(ModuleAccessState.Error, "设计资产加载失败", FormatUserFriendlyError(ex)));
         }
     }
 
-    private async Task LoadCurrentAssetsTabCoreAsync(bool workbenchReady)
+    private async Task LoadCurrentAssetsTabCoreAsync(bool workbenchReady, bool force = false)
     {
+        var now = DateTimeOffset.UtcNow;
         switch (AssetsActiveTab)
         {
             case "sku":
             {
+                var skuKey = (AssetsSkuQuery ?? "").Trim();
+                if (!force && _skuGroupsCache.TryGetValue(skuKey, out var cachedSku) && (now - cachedSku.At) < AssetsDirBrowseCacheTtl)
+                {
+                    RunOnUi(() =>
+                    {
+                        AssetSkuGroups = cachedSku.Items;
+                        _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                        ModuleDataChanged?.Invoke(OaModule.Assets);
+                    });
+                    break;
+                }
+
                 var groupsResp = await Api.Resources.ListResourceGroupsAsync(
-                    q: string.IsNullOrWhiteSpace(AssetsSkuQuery) ? null : AssetsSkuQuery.Trim(),
+                    q: string.IsNullOrWhiteSpace(skuKey) ? null : skuKey,
                     page: 1,
                     pageSize: 40).ConfigureAwait(false);
                 var items = groupsResp?.Items ?? [];
+                if (_skuGroupsCache.Count >= 40) _skuGroupsCache.Clear();
+                _skuGroupsCache[skuKey] = (items, DateTimeOffset.UtcNow);
                 RunOnUi(() =>
                 {
                     AssetSkuGroups = items;
@@ -337,14 +632,42 @@ public sealed partial class WorkspaceStore
                             ModuleDataChanged?.Invoke(OaModule.Assets);
                         });
                     }
+                    else if (AssetsBrowseDirectoryId == null && !AssetsBrowseUnassigned && string.IsNullOrWhiteSpace(AssetsDriveFolderPath))
+                    {
+                        // 「全部目录」根目录直接展示各上传目录大文件夹卡片，避免全库数万文件跨目录扫描超时
+                        RunOnUi(() =>
+                        {
+                            DriveFolders = [];
+                            DriveFilesFull = [];
+                            _liveDriveFiles = [];
+                            _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                            ModuleDataChanged?.Invoke(OaModule.Assets);
+                        });
+                    }
                     else
                     {
+                        var driveKey = $"{AssetsBrowseDirectoryId?.ToString() ?? "all"}|{(AssetsBrowseUnassigned ? 1 : 0)}|{AssetsDriveFolderPath}";
+                        if (!force && _driveBrowseCache.TryGetValue(driveKey, out var cachedDrive) && (now - cachedDrive.At) < AssetsDirBrowseCacheTtl)
+                        {
+                            RunOnUi(() =>
+                            {
+                                DriveFolders = cachedDrive.Folders;
+                                DriveFilesFull = cachedDrive.Files;
+                                _liveDriveFiles = cachedDrive.Files.Select(ToLegacyDriveFile).ToList();
+                                _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                                ModuleDataChanged?.Invoke(OaModule.Assets);
+                            });
+                            break;
+                        }
+
                         var browse = await Api.Workbench.BrowseDriveFolderAsync(
                             dirId: AssetsBrowseDirectoryId,
                             unassigned: AssetsBrowseUnassigned,
                             path: string.IsNullOrWhiteSpace(AssetsDriveFolderPath) ? null : AssetsDriveFolderPath,
                             page: 1,
                             pageSize: 60).ConfigureAwait(false);
+                        if (_driveBrowseCache.Count >= 60) _driveBrowseCache.Clear();
+                        _driveBrowseCache[driveKey] = (browse.Folders, browse.Files, DateTimeOffset.UtcNow);
                         RunOnUi(() =>
                         {
                             DriveFolders = browse.Folders;
@@ -375,12 +698,27 @@ public sealed partial class WorkspaceStore
                     }
                     else
                     {
+                        var matKey = $"{AssetsMaterialPath}|{AssetsMaterialSource}|{AssetsMaterialFormat}";
+                        if (!force && _materialBrowseCache.TryGetValue(matKey, out var cachedMat) && (now - cachedMat.At) < AssetsDirBrowseCacheTtl)
+                        {
+                            RunOnUi(() =>
+                            {
+                                MaterialFolders = cachedMat.Folders;
+                                MaterialFiles = cachedMat.Files;
+                                _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                                ModuleDataChanged?.Invoke(OaModule.Assets);
+                            });
+                            break;
+                        }
+
                         var browse = await Api.AssetResources.BrowseMaterialsAsync(
                             path: string.IsNullOrWhiteSpace(AssetsMaterialPath) ? null : AssetsMaterialPath,
                             source: AssetsMaterialSource,
                             formatCategory: AssetsMaterialFormat,
                             page: 1,
                             pageSize: 50).ConfigureAwait(false);
+                        if (_materialBrowseCache.Count >= 60) _materialBrowseCache.Clear();
+                        _materialBrowseCache[matKey] = (browse.Folders, browse.Files, DateTimeOffset.UtcNow);
                         RunOnUi(() =>
                         {
                             MaterialFolders = browse.Folders;
@@ -392,18 +730,34 @@ public sealed partial class WorkspaceStore
                 }
                 else if (AssetsDriveZone == "client_materials")
                 {
+                    var cmKey = $"{(AssetsSearchQuery ?? "").Trim()}|{(CanGovernClientMaterials ? 1 : 0)}";
+                    if (!force && _clientMaterialsCache.TryGetValue(cmKey, out var cachedCm) && (now - cachedCm.At) < AssetsDirBrowseCacheTtl)
+                    {
+                        RunOnUi(() =>
+                        {
+                            ClientMaterials = cachedCm.Items;
+                            AssetBatchJobs = cachedCm.Jobs;
+                            _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
+                            ModuleDataChanged?.Invoke(OaModule.Assets);
+                        });
+                        break;
+                    }
+
                     var res = await Api.AssetResources.SearchClientMaterialsAsync(
                         q: string.IsNullOrWhiteSpace(AssetsSearchQuery) ? null : AssetsSearchQuery.Trim(),
-                        admin: CanPublishClientMaterials,
+                        admin: CanGovernClientMaterials,
                         page: 1,
                         pageSize: 50).ConfigureAwait(false);
-                    var jobs = CanPublishClientMaterials
+                    var jobs = CanGovernClientMaterials
                         ? await SafeCallAsync(() => Api.AssetResources.ListBatchJobsAsync(page: 1, pageSize: 10)).ConfigureAwait(false)
                         : null;
+                    var jobList = jobs?.Items ?? [];
+                    if (_clientMaterialsCache.Count >= 30) _clientMaterialsCache.Clear();
+                    _clientMaterialsCache[cmKey] = (res.Items, jobList, DateTimeOffset.UtcNow);
                     RunOnUi(() =>
                     {
                         ClientMaterials = res.Items;
-                        AssetBatchJobs = jobs?.Items ?? [];
+                        AssetBatchJobs = jobList;
                         _moduleBanners[OaModule.Assets] = new ModuleStatusBanner(ModuleAccessState.Ready, "");
                         ModuleDataChanged?.Invoke(OaModule.Assets);
                     });
@@ -480,7 +834,7 @@ public sealed partial class WorkspaceStore
 
             case "dirs":
             {
-                if (!CanManageUploadDirectories)
+                if (!CanConfigureUploadDirectories)
                 {
                     SetModuleBanner(OaModule.Assets, new ModuleStatusBanner(ModuleAccessState.Restricted, "仅资产管理员可配置上传目录"));
                     return;
@@ -702,7 +1056,8 @@ public sealed partial class WorkspaceStore
                     SystemNotificationRequested?.Invoke("永箔设计资产", $"已生成提交单 {subNo}（{sessions.Count} 个文件）");
             });
 
-            _ = RefreshActiveAssetsTabAsync();
+            InvalidateAssetsBrowseCache(includeMeta: true);
+            _ = RefreshActiveAssetsTabAsync(force: true);
         }
         catch (YongboApiException ex) when (!monthRolloverAck && DriveUploadPlanner.IsMonthRolloverConfirmationRequired(ex))
         {
@@ -732,7 +1087,10 @@ public sealed partial class WorkspaceStore
 
     // ---- 下载中心任务调度 ----
 
-    public async Task EnqueueDownloadAsync(string fileName, string url, long fileSize = 0, string deliveryChannel = "云端", string? targetFolder = null)
+    public Task EnqueueDownloadAsync(string fileName, string url, long fileSize = 0, string deliveryChannel = "云端", string? targetFolder = null)
+        => EnqueueDownloadAndReturnPathAsync(fileName, url, fileSize, deliveryChannel, targetFolder);
+
+    public async Task<string?> EnqueueDownloadAndReturnPathAsync(string fileName, string url, long fileSize = 0, string deliveryChannel = "云端", string? targetFolder = null)
     {
         var safeName = SanitizeLocalFileName(fileName);
         var downloadsDir = string.IsNullOrWhiteSpace(targetFolder)
@@ -783,6 +1141,7 @@ public sealed partial class WorkspaceStore
                 ChromeChanged?.Invoke();
                 ShowToast($"已下载「{safeName}」到 {downloadsDir}", "checkmark");
             });
+            return destPath;
         }
         catch (Exception ex)
         {
@@ -795,6 +1154,7 @@ public sealed partial class WorkspaceStore
                 ChromeChanged?.Invoke();
                 ShowToast($"下载失败：{item.ErrorMessage}", "warn");
             });
+            return null;
         }
     }
 

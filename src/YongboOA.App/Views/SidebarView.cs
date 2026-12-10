@@ -62,14 +62,23 @@ public sealed class SidebarView : Grid
         var activeMod = _store.ActiveTab.Module;
         var pendingApprovals = _store.PendingApprovalCount;
 
-        // 1. 顶部：店铺范围选择器（第二版核心交互，支持实时搜索筛选）
-        _topHost.Child = BuildScopeSelector(p);
+        // 1. 顶部：店铺范围选择器。无经营/供应链/组织范围的账号不渲染，避免外包设计看到无关店铺。
+        if (_store.ShowShopScopeSelector)
+        {
+            _topHost.Visibility = Visibility.Visible;
+            _topHost.Child = BuildScopeSelector(p);
+        }
+        else
+        {
+            _topHost.Visibility = Visibility.Collapsed;
+            _topHost.Child = null;
+        }
 
-        // 2. 按身份与业务心智分组的导航
+        // 2. 按身份与业务心智分组的导航（无权限的模块整组不出现）
         _navStack.Children.Clear();
         foreach (var group in OaModuleCatalog.Groups)
         {
-            var items = OaModuleCatalog.All.Where(m => m.Group == group).ToList();
+            var items = OaModuleCatalog.All.Where(m => m.Group == group && _store.CanAccessModule(m.Module)).ToList();
             if (items.Count == 0) continue;
 
             if (!string.IsNullOrEmpty(group))

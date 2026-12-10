@@ -112,6 +112,25 @@ public sealed class AssetResourceClient
         return resp.Data ?? new MediaDeliveryInfoDto();
     }
 
+    public async Task<MediaDeliveryInfoDto> PreviewExternalAssetAsync(string resourceId, string rendition = "thumbnail", CancellationToken ct = default)
+    {
+        if (_mediaDelivery.LanEnabled)
+        {
+            try
+            {
+                return await _mediaDelivery.ResolveMediaPreviewAsync("asset", resourceId, rendition, ct: ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        var url = YongboHttpTransport.BuildQuery(
+            $"/v1/assets/{Uri.EscapeDataString(resourceId)}/preview",
+            ("rendition", rendition == "thumbnail" ? "thumbnail" : null));
+        var resp = await _transport.SendJsonAsync<ApiDataEnvelope<MediaDeliveryInfoDto>>(
+            HttpMethod.Get, url, "/v1/assets/{id}/preview", cancellationToken: ct, timeout: TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+        return resp.Data ?? new MediaDeliveryInfoDto();
+    }
+
     // ---- 客户端发布素材库 ----
 
     public async Task<ClientMaterialSearchResultDto> SearchClientMaterialsAsync(
@@ -183,6 +202,29 @@ public sealed class AssetResourceClient
             "/v1/asset-workbench/client-materials/{id}/download",
             cancellationToken: ct,
             timeout: TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        return resp.Data ?? new MediaDeliveryInfoDto();
+    }
+
+    public async Task<MediaDeliveryInfoDto> PreviewClientMaterialAsync(long materialId, string rendition = "thumbnail", CancellationToken ct = default)
+    {
+        if (_mediaDelivery.LanEnabled)
+        {
+            try
+            {
+                return await _mediaDelivery.ResolveMediaPreviewAsync("client_material", materialId.ToString(), rendition, ct: ct).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        var url = YongboHttpTransport.BuildQuery(
+            $"/v1/asset-workbench/client-materials/{materialId}/preview",
+            ("rendition", rendition == "thumbnail" ? "thumbnail" : null));
+        var resp = await _transport.SendJsonAsync<ApiDataEnvelope<MediaDeliveryInfoDto>>(
+            HttpMethod.Get,
+            url,
+            "/v1/asset-workbench/client-materials/{id}/preview",
+            cancellationToken: ct,
+            timeout: TimeSpan.FromSeconds(20)).ConfigureAwait(false);
         return resp.Data ?? new MediaDeliveryInfoDto();
     }
 

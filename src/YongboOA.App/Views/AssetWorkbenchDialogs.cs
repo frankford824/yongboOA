@@ -222,7 +222,7 @@ public static class AssetWorkbenchDialogs
             await store.Api.Workbench.BatchMoveFilesAsync(fileIds, targetDir.Id, reasonBox.Text.Trim());
             store.ClearDriveSelection();
             store.ShowToast($"已移动 {fileIds.Count} 个文件到「{targetDir.Name}」", "checkmark");
-            _ = store.RefreshActiveAssetsTabAsync();
+            _ = store.RefreshActiveAssetsTabAsync(force: true);
         }
         catch (Exception ex)
         {
@@ -252,7 +252,7 @@ public static class AssetWorkbenchDialogs
             await store.Api.Workbench.BatchDeleteFilesAsync(fileIds, reason);
             store.ClearDriveSelection();
             store.ShowToast($"已删除 {fileIds.Count} 个文件并写入溯源审计", "checkmark");
-            _ = store.RefreshActiveAssetsTabAsync();
+            _ = store.RefreshActiveAssetsTabAsync(force: true);
         }
         catch (Exception ex)
         {
@@ -277,7 +277,7 @@ public static class AssetWorkbenchDialogs
         {
             await store.Api.Workbench.RenameFileAsync(file.Id, nextName);
             store.ShowToast("重命名成功", "checkmark");
-            _ = store.RefreshActiveAssetsTabAsync();
+            _ = store.RefreshActiveAssetsTabAsync(force: true);
         }
         catch (Exception ex)
         {
@@ -320,7 +320,7 @@ public static class AssetWorkbenchDialogs
                     existing.Id, nameBox.Text.Trim(), prefixBox.Text.Trim(), diffBox.Text.Trim(), descBox.Text.Trim(), enabledToggle.IsOn, sortOrder);
             }
             store.ShowToast("上传目录配置已保存", "checkmark");
-            _ = store.RefreshActiveAssetsTabAsync();
+            _ = store.RefreshActiveAssetsTabAsync(force: true);
         }
         catch (Exception ex)
         {

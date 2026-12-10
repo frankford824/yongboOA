@@ -49,6 +49,13 @@ public static class IconGlyphs
         "globe" or "compass" => "\uE774",
         "lock" => "\uE72E",
         "logout" => "\uF3B1",
+        "download" => "\uE896",
+        "archive" => "\uF012",
+        "video" => "\uE714",
+        "trash" => "\uE74D",
+        "edit" => "\uE70F",
+        "up" => "\uE74A",
+        "bolt" => "\uE945",
         _ => "\uE8F2"
     };
 }

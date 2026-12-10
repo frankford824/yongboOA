@@ -941,10 +941,14 @@ public static class ApprovalComposeModal
                     Grid.SetColumn(amtBox, 1);
                     topGrid.Children.Add(amtBox);
 
-                    var dateBox = new TextBox { PlaceholderText = "YYYY-MM-DD", Text = rowState.OccurredOn };
-                    dateBox.TextChanged += (_, _) => rowState.OccurredOn = dateBox.Text;
-                    Grid.SetColumn(dateBox, 2);
-                    topGrid.Children.Add(dateBox);
+                    var datePicker = UiHelpers.CreateDatePicker(
+                        rowState.OccurredOn,
+                        p,
+                        placeholder: "选择发生日期",
+                        defaultToToday: true,
+                        onChanged: d => rowState.OccurredOn = d);
+                    Grid.SetColumn(datePicker, 2);
+                    topGrid.Children.Add(datePicker);
 
                     if (expenseRows.Count > 1)
                     {

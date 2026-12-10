@@ -518,7 +518,7 @@ public sealed class CommandPaletteView : Grid
 
         _input = new TextBox
         {
-            PlaceholderText = "前往任务、审批、人事、看板或快捷命令…",
+            PlaceholderText = "搜索已授权的模块、订单、任务、审批或同事…",
             Text = _store.PaletteQuery,
             FontSize = 15,
             BorderThickness = new Thickness(0),
@@ -604,7 +604,14 @@ public sealed class CommandPaletteView : Grid
     private void RebuildItems()
     {
         var p = _store.Settings.CurrentPalette;
-        _items = _store.BuildPaletteItems();
+        _items = [];
+        foreach (var raw in _store.BuildPaletteItems())
+        {
+            if (TryAdmitPaletteItem(raw, out var visible))
+                _items.Add(visible);
+        }
+        if (_items.Count > 0 && _store.PaletteIndex >= _items.Count)
+            _store.PaletteIndex = 0;
         _list.Children.Clear();
         _countText.Text = $"{_items.Count} 项";
 
@@ -701,6 +708,69 @@ public sealed class CommandPaletteView : Grid
             btn.Click += (_, _) => item.Action();
             _list.Children.Add(btn);
         }
+    }
+
+    private bool TryAdmitPaletteItem(PaletteItem item, out PaletteItem visible)
+    {
+        visible = item;
+        if (item.Section == "页面")
+        {
+            var module = ResolvePaletteModule(item.Title);
+            if (module is not OaModule mod) return true;
+            if (!_store.CanAccessModule(mod)) return false;
+            var descriptor = OaModuleCatalog.Get(mod);
+            visible = item with
+            {
+                Title = descriptor.Title,
+                Subtitle = string.IsNullOrEmpty(descriptor.Group) ? "首页" : descriptor.Group,
+                Icon = descriptor.Icon
+            };
+            return true;
+        }
+
+        return CanSeeEntitySection(item.Section);
+    }
+
+    private bool CanSeeEntitySection(string section)
+    {
+        if (section.Contains("交稿", StringComparison.Ordinal))
+            return CanSearch(AppGrantCodes.CustomDelivery, OaModule.Delivery);
+        if (section.Contains("素材", StringComparison.Ordinal) || section.Contains("资产", StringComparison.Ordinal))
+            return CanSearch(AppGrantCodes.MaterialLibrary, OaModule.Assets);
+        if (section.Contains("任务", StringComparison.Ordinal))
+            return CanSearch(AppGrantCodes.DesignTasks, OaModule.Tasks);
+        if (section.Contains("审批", StringComparison.Ordinal) || section.Contains("单据", StringComparison.Ordinal))
+            return CanSearch(AppGrantCodes.FinanceApproval, OaModule.Approve);
+        if (section.Contains("同事", StringComparison.Ordinal) || section.Contains("人事", StringComparison.Ordinal) || section.Contains("人员", StringComparison.Ordinal))
+            return CanSearch(AppGrantCodes.OrgManagement, OaModule.People);
+        if (section.Contains("店铺", StringComparison.Ordinal))
+            return _store.ShowShopScopeSelector
+                && (CanSearch(AppGrantCodes.CommerceOrders, OaModule.Orders) || CanSearch(AppGrantCodes.ScmInventory, OaModule.Goods));
+        if (section.Contains("采购", StringComparison.Ordinal) || section.Contains("供应链", StringComparison.Ordinal))
+            return CanSearch(AppGrantCodes.ScmInventory, OaModule.Goods);
+        if (section.Contains("订单", StringComparison.Ordinal))
+            return CanSearch(AppGrantCodes.CommerceOrders, OaModule.Orders);
+        return true;
+    }
+
+    private bool CanSearch(string appCode, OaModule module)
+    {
+        if (_store.HasAppAccess(appCode)) return true;
+        return _store.Api.Transport.AuthMode == ApiAuthMode.DemoOffline && _store.CanAccessModule(module);
+    }
+
+    private static OaModule? ResolvePaletteModule(string title)
+    {
+        var exact = OaModuleCatalog.All.FirstOrDefault(m => string.Equals(m.Title, title, StringComparison.OrdinalIgnoreCase));
+        if (exact != null) return exact.Module;
+        if (title.Contains("定制交稿", StringComparison.Ordinal)) return OaModule.Delivery;
+        if (title.Contains("成品素材", StringComparison.Ordinal)
+            || title.Contains("设计资产", StringComparison.Ordinal)
+            || title.Contains("素材库", StringComparison.Ordinal))
+            return OaModule.Assets;
+        if (title.Contains("店铺对账", StringComparison.Ordinal) || title.Contains("对账与盈亏", StringComparison.Ordinal))
+            return OaModule.Recon;
+        return null;
     }
 }
 

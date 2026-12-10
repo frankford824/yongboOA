@@ -13,6 +13,9 @@ namespace YongboOA.App.Views;
 /// </summary>
 public sealed partial class SupplyChainView
 {
+    private int _skuMaterialThumbGeneration;
+    private CancellationTokenSource? _skuMaterialThumbCts;
+
     private void BuildInspectorPane(ThemePalette p)
     {
         _inspectorRoot.Children.Clear();
@@ -21,6 +24,7 @@ public sealed partial class SupplyChainView
 
     private void PopulateInspectorContent(StackPanel host, ThemePalette p)
     {
+        CancelSkuMaterialThumb();
         if (!string.IsNullOrWhiteSpace(_store.ScmSelectedPoId))
         {
             BuildPurchaseOrderInspector(host, _store.ScmSelectedPoId!, p);
@@ -270,6 +274,8 @@ public sealed partial class SupplyChainView
             }
             head.Children.Add(poActionRow);
         }
+        var crossModule = BuildSkuCrossModuleBar(summary, skuId, p);
+        if (crossModule != null) host.Children.Add(crossModule);
         host.Children.Add(head);
 
         // 核心指标卡（如果有摘要）
@@ -280,7 +286,8 @@ public sealed partial class SupplyChainView
             var sixian = summary?.SixianWhOrderable ?? shopSum?.SixianWhOrderable ?? listingSum?.SixianWhOrderable ?? 0;
             var qty7 = summary?.RealTotalQty7d ?? shopSum?.Qty7d ?? bottleSum?.Demand7dTotal ?? listingSum?.AtomQty7d ?? 0;
             var turnover = summary?.RealTurnoverDays7d ?? shopSum?.RealTurnoverDays7d ?? bottleSum?.TurnoverDays7d ?? listingSum?.RealTurnoverDays7d;
-            var lastPrice = summary?.LastPurchasePrice ?? listingSum?.LastPurchasePrice;
+            var canCost = _store.CanViewCostData;
+            var lastPrice = canCost ? (summary?.LastPurchasePrice ?? listingSum?.LastPurchasePrice) : null;
 
             var kpiGrid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
             kpiGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -291,10 +298,12 @@ public sealed partial class SupplyChainView
             var t0 = InspectorTile("国内主仓净额", netQty.ToString("+#,##0;-#,##0;0"), netQty < 0 ? p.Bad : p.Fg, p);
             var t1 = InspectorTile("希音 / 泗县可售", $"{shein:N0} / {sixian:N0}", shein > 0 || sixian > 0 ? p.AccentFg : p.Sub, p);
             var t2 = InspectorTile("7日消耗 · 周转", $"{qty7:N0}件 · {(turnover.HasValue ? $"{turnover.Value:0.#}天" : "—")}", p.Fg, p);
-            var priceText = lastPrice.HasValue
-                ? $"¥{lastPrice.Value:0.####}" + (summary?.PriceChangePctVs90d.HasValue == true ? $" ({summary.PriceChangePctVs90d.Value:+0.#;-0.#;0}%)" : "")
-                : (summary?.InventoryValueCny.HasValue == true ? FormatCompactYuan(summary.InventoryValueCny.Value) : "—");
-            var t3 = InspectorTile(lastPrice.HasValue ? "最新采购价" : "库存估值", priceText, p.Fg, p);
+            var priceText = !canCost
+                ? "—"
+                : lastPrice.HasValue
+                    ? $"¥{lastPrice.Value:0.####}" + (summary?.PriceChangePctVs90d.HasValue == true ? $" ({summary.PriceChangePctVs90d.Value:+0.#;-0.#;0}%)" : "")
+                    : (summary?.InventoryValueCny.HasValue == true ? FormatCompactYuan(summary.InventoryValueCny.Value) : "—");
+            var t3 = InspectorTile(canCost && !lastPrice.HasValue ? "库存估值" : "最新采购价", priceText, p.Fg, p);
 
             Grid.SetColumn(t0, 0); Grid.SetRow(t0, 0);
             Grid.SetColumn(t1, 1); Grid.SetRow(t1, 0);
@@ -517,7 +526,7 @@ public sealed partial class SupplyChainView
 
         box.Children.Add(new TextBlock
         {
-            Text = $"未入库 {po.RemainQty:N0} / 下单 {po.OrderQty:N0}（已入 {po.InQty:N0}）" + (po.CostPrice.HasValue ? $" · 单价 ¥{po.CostPrice.Value:0.##}" : ""),
+            Text = $"未入库 {po.RemainQty:N0} / 下单 {po.OrderQty:N0}（已入 {po.InQty:N0}）" + (po.CostPrice.HasValue && _store.CanViewCostData ? $" · 单价 ¥{po.CostPrice.Value:0.##}" : ""),
             FontFamily = FontCatalog.MonospaceFont,
             FontSize = S(10.5),
             Foreground = UiHelpers.Brush(p.Fg),
@@ -656,4 +665,157 @@ public sealed partial class SupplyChainView
         Foreground = UiHelpers.Brush(p.Muted),
         Margin = new Thickness(2, 0, 0, 4)
     };
+
+    private FrameworkElement? BuildSkuCrossModuleBar(ScmSku360RowDto? sku, string skuId, ThemePalette p)
+    {
+        var canMaterials = _store.HasAppAccess(AppGrantCodes.MaterialLibrary);
+        var canDesign = _store.HasAppAccess(AppGrantCodes.DesignTasks);
+        if (!canMaterials && !canDesign) return null;
+
+        var skuCode = !string.IsNullOrWhiteSpace(sku?.SkuId) ? sku!.SkuId : skuId;
+        var bar = new Grid { ColumnSpacing = 10 };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var thumb = new Border
+        {
+            Width = 56,
+            Height = 56,
+            CornerRadius = new CornerRadius(8),
+            Background = UiHelpers.Brush(p.Card),
+            BorderBrush = UiHelpers.Brush(p.Line),
+            BorderThickness = new Thickness(1),
+            Child = SkuThumbPlaceholder(p)
+        };
+        bar.Children.Add(thumb);
+
+        var actions = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        actions.Children.Add(new TextBlock
+        {
+            Text = "SKU 跨模块联动",
+            FontSize = S(11),
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiHelpers.Brush(p.Muted)
+        });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        if (canMaterials)
+        {
+            var capSku = skuCode;
+            buttons.Children.Add(UiHelpers.QuietButton("查看成品素材", p, S(11), false, () => _store.OpenMaterialLibraryForSku(capSku)));
+        }
+        if (canDesign)
+            buttons.Children.Add(UiHelpers.QuietButton("设计任务", p, S(11), false, () => _store.OpenModule(OaModule.Tasks)));
+        actions.Children.Add(buttons);
+        Grid.SetColumn(actions, 1);
+        bar.Children.Add(actions);
+
+        BeginSkuMaterialThumb(skuCode, thumb, p);
+        return bar;
+    }
+
+    private void CancelSkuMaterialThumb()
+    {
+        Interlocked.Increment(ref _skuMaterialThumbGeneration);
+        _skuMaterialThumbCts?.Cancel();
+        _skuMaterialThumbCts = null;
+    }
+
+    private void BeginSkuMaterialThumb(string skuId, Border host, ThemePalette p)
+    {
+        var generation = Interlocked.Increment(ref _skuMaterialThumbGeneration);
+        _skuMaterialThumbCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _skuMaterialThumbCts = cts;
+        var ct = cts.Token;
+        var cacheKey = $"scm_sku_thumb:{skuId}";
+
+        if (LocalMediaCache.TryGetMemoryThumb(cacheKey, out var memoryBytes) && memoryBytes is { Length: > 0 })
+        {
+            host.Child = UiHelpers.BuildRemoteImageOrFallback(memoryBytes, () => SkuThumbPlaceholder(p));
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                byte[]? bytes = null;
+                if (LocalMediaCache.TryGetThumb(cacheKey, out var cached) && cached is { Length: > 0 })
+                {
+                    bytes = cached;
+                }
+                else
+                {
+                    var page = await _store.Api.Resources.ListResourceGroupsAsync(q: skuId, page: 1, pageSize: 1, ct: ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested || generation != Volatile.Read(ref _skuMaterialThumbGeneration)) return;
+                    var assetId = PickSkuPreviewAssetId(page?.Items?.FirstOrDefault(g =>
+                            string.Equals(g.SkuCode, skuId, StringComparison.OrdinalIgnoreCase))
+                        ?? page?.Items?.FirstOrDefault());
+                    if (assetId is not > 0) return;
+
+                    var preview = await _store.Api.Resources.GetTaskAssetPreviewAsync(assetId.Value, "preview", ct).ConfigureAwait(false);
+                    var url = preview?.DownloadUrl;
+                    if (string.IsNullOrWhiteSpace(url) || ct.IsCancellationRequested || generation != Volatile.Read(ref _skuMaterialThumbGeneration))
+                        return;
+
+                    var downloaded = await _store.Api.Transfer.DownloadPreviewImageBytesAsync(url, ct: ct).ConfigureAwait(false);
+                    if (downloaded.Length == 0 || ct.IsCancellationRequested || generation != Volatile.Read(ref _skuMaterialThumbGeneration))
+                        return;
+                    LocalMediaCache.PutThumb(cacheKey, downloaded);
+                    bytes = downloaded;
+                }
+
+                if (bytes == null || ct.IsCancellationRequested || generation != Volatile.Read(ref _skuMaterialThumbGeneration))
+                    return;
+                var paint = bytes;
+                UiDispatch.Run(_dq, "ScmSkuThumb", () =>
+                {
+                    if (ct.IsCancellationRequested || generation != _skuMaterialThumbGeneration) return;
+                    if (!string.Equals(_store.ScmSelectedSkuId, skuId, StringComparison.OrdinalIgnoreCase)) return;
+                    host.Child = UiHelpers.BuildRemoteImageOrFallback(paint, () => SkuThumbPlaceholder(p));
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch { }
+        });
+    }
+
+    private static long? PickSkuPreviewAssetId(TaskAssetGroupDto? group)
+    {
+        var rev = group?.FinalizedRevision ?? group?.WorkingRevision;
+        if (rev == null) return null;
+        var items = rev.Items ?? [];
+        var image = items
+            .Where(item => item.TaskAssetId > 0 && IsPreviewImageItem(item))
+            .OrderBy(item => item.SortOrder)
+            .FirstOrDefault();
+        if (image != null) return image.TaskAssetId;
+        var any = items.Where(item => item.TaskAssetId > 0).OrderBy(item => item.SortOrder).FirstOrDefault();
+        if (any != null) return any.TaskAssetId;
+        return rev.SourceTaskAssetId is > 0 ? rev.SourceTaskAssetId : null;
+    }
+
+    private static bool IsPreviewImageItem(TaskAssetGroupRevisionItemDto item)
+    {
+        var mime = item.File?.MimeType;
+        if (!string.IsNullOrWhiteSpace(mime) && mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var name = item.File?.FileName ?? item.ItemName ?? "";
+        var ext = Path.GetExtension(name);
+        return ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".png", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".webp", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".gif", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".bmp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static FrameworkElement SkuThumbPlaceholder(ThemePalette p)
+    {
+        var icon = UiHelpers.Icon("img", 18, UiHelpers.Brush(p.Muted));
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        return icon;
+    }
 }

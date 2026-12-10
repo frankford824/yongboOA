@@ -26,6 +26,7 @@ public sealed class TransferClient : IDisposable
     private readonly HttpClient _externalClient;
     private readonly YongboHttpTransport _businessTransport;
     private readonly ConcurrentDictionary<string, byte[]> _previewMemoryCache = new(StringComparer.Ordinal);
+    private long _previewMemoryCacheBytes;
 
     public TransferClient(YongboHttpTransport businessTransport, HttpMessageHandler? customExternalHandler = null)
     {
@@ -194,10 +195,14 @@ public sealed class TransferClient : IDisposable
                 }
 
                 var result = mem.ToArray();
-                if (_previewMemoryCache.Count >= 200)
+                // 严格限制底层传输层内存缓存总量（<= 24 MB / 48 条，单条 <= 1 MB），避免与 LocalMediaCache 双重驻留内存
+                if (_previewMemoryCache.Count >= 48 || _previewMemoryCacheBytes > 24L * 1024 * 1024)
+                {
                     _previewMemoryCache.Clear();
-                if (result.Length <= 2 * 1024 * 1024)
-                    _previewMemoryCache[rawUrl] = result;
+                    Interlocked.Exchange(ref _previewMemoryCacheBytes, 0);
+                }
+                if (result.Length <= 1024 * 1024 && _previewMemoryCache.TryAdd(rawUrl, result))
+                    Interlocked.Add(ref _previewMemoryCacheBytes, result.Length);
                 return result;
             }
         }

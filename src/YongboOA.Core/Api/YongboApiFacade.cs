@@ -22,6 +22,7 @@ public sealed class YongboApiFacade : IDisposable
     public ScmClient Scm { get; }
     public NotificationAndSearchClient Notifications { get; }
     public RealtimeClient Realtime { get; }
+    public AppGrantsClient AppGrants { get; }
 
     public YongboApiFacade(
         string baseUrl = "https://oa.yongbo.cloud",
@@ -49,6 +50,7 @@ public sealed class YongboApiFacade : IDisposable
         Scm = new ScmClient(Transport);
         Notifications = new NotificationAndSearchClient(Transport);
         Realtime = new RealtimeClient(Transport);
+        AppGrants = new AppGrantsClient(Transport);
     }
 
     public void Reconfigure(string baseUrl, ApiAuthMode authMode)

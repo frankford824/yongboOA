@@ -218,6 +218,14 @@ public sealed class AuthResultDto
     [JsonPropertyName("session")] public AuthSessionDto? Session { get; set; }
 }
 
+public sealed class DataVisibilityDto
+{
+    [JsonPropertyName("shop_scope_mode")] public string ShopScopeMode { get; set; } = "assigned";
+    [JsonPropertyName("can_view_cost")] public bool CanViewCost { get; set; }
+    [JsonPropertyName("settlement_visible")] public bool SettlementVisible { get; set; } = true;
+    [JsonPropertyName("people_scope")] public string PeopleScope { get; set; } = "self";
+}
+
 public sealed class OaActorDto
 {
     [JsonPropertyName("id")] public long Id { get; set; }
@@ -233,9 +241,58 @@ public sealed class OaActorDto
     [JsonPropertyName("actions")] public Dictionary<string, bool> Actions { get; set; } = [];
     [JsonPropertyName("people_departments")] public List<long> PeopleDepartments { get; set; } = [];
     [JsonPropertyName("people_teams")] public List<long> PeopleTeams { get; set; } = [];
+    [JsonPropertyName("granted_apps")] public Dictionary<string, string>? GrantedApps { get; set; }
+    [JsonPropertyName("data_visibility")] public DataVisibilityDto? DataVisibility { get; set; }
 
     public bool HasAction(string actionKey)
         => SuperAdmin || (Actions.TryGetValue(actionKey, out var allowed) && allowed);
+}
+
+public sealed class AppLevelOptionDto
+{
+    [JsonPropertyName("value")] public string Value { get; set; } = "";
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+}
+
+public sealed class AppCatalogItemDto
+{
+    [JsonPropertyName("app_code")] public string AppCode { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("group")] public string Group { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("levels")] public List<AppLevelOptionDto> Levels { get; set; } = [];
+}
+
+public sealed class AppGrantPresetDto
+{
+    [JsonPropertyName("code")] public string Code { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("apps")] public Dictionary<string, string> Apps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonPropertyName("data_visibility")] public DataVisibilityDto DataVisibility { get; set; } = new();
+}
+
+public sealed class AppCatalogDto
+{
+    [JsonPropertyName("apps")] public List<AppCatalogItemDto> Apps { get; set; } = [];
+    [JsonPropertyName("presets")] public List<AppGrantPresetDto> Presets { get; set; } = [];
+}
+
+public sealed class UserAppGrantsDto
+{
+    [JsonPropertyName("user_id")] public long UserId { get; set; }
+    [JsonPropertyName("source")] public string Source { get; set; } = "";
+    [JsonPropertyName("apps")] public Dictionary<string, string> Apps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonPropertyName("data_visibility")] public DataVisibilityDto DataVisibility { get; set; } = new();
+    [JsonPropertyName("updated_at")] public DateTimeOffset? UpdatedAt { get; set; }
+}
+
+public sealed class SaveUserAppGrantsRequestDto
+{
+    [JsonPropertyName("apps")] public Dictionary<string, string> Apps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonPropertyName("data_visibility")] public DataVisibilityDto DataVisibility { get; set; } = new();
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
 }
 
 public sealed class AssetWorkbenchAccessDto

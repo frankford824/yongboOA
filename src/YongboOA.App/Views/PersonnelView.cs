@@ -19,8 +19,22 @@ public sealed partial class PersonnelView : Grid
     private ThemePalette P => store.Settings.CurrentPalette;
     private double S(double size) => store.Settings.ScaleUi(size);
 
-    // 左侧双视角：组织架构树 / 店铺责任树
-    private string leftMode = "org"; // "org" | "shop"
+    // 左侧视角：组织架构 / 店铺责任 / 外包与定级
+    private string leftMode = "org"; // "org" | "shop" | "outsource"
+    private bool CanManageOutsourceGrading =>
+        store.IsProfileAdmin || store.IsWorkbenchAdmin || store.CanManageAppGrants;
+    private readonly TextBox outsourceSearchBox = new() { PlaceholderText = "搜索姓名、编号或职级…" };
+    private StackPanel outsourceModeHeader = null!;
+    private Border outsourceFilterHost = null!;
+    private List<AssetWorkbenchProfileDto> outsourceProfiles = [];
+    private AssetWorkbenchProfileDto? selectedOutsource;
+    private CancellationTokenSource? outsourceRequest;
+    private CancellationTokenSource? outsourceSearchWait;
+    private int outsourceGeneration;
+    private bool outsourceLoading;
+    private Button? outsourceBack;
+    private AppGrantEditorControl? personGrantEditor;
+    private AppGrantEditorControl? outsourceGrantEditor;
     private readonly HashSet<long> expandedDepts = [];
     private readonly HashSet<string> expandedPlatforms = new(StringComparer.OrdinalIgnoreCase);
     private bool orgExpandInitialized;
@@ -443,10 +457,13 @@ public sealed partial class PersonnelView : Grid
         Unloaded += (_, _) =>
         {
             active = false;
-            lifetime.Cancel();
-            listRequest?.Cancel();
-            detailRequest?.Cancel();
-            pendingSearch?.Cancel();
+            try { lifetime.Cancel(); lifetime.Dispose(); } catch { }
+            try { listRequest?.Cancel(); listRequest?.Dispose(); listRequest = null; } catch { }
+            try { detailRequest?.Cancel(); detailRequest?.Dispose(); detailRequest = null; } catch { }
+            try { pendingSearch?.Cancel(); pendingSearch?.Dispose(); pendingSearch = null; } catch { }
+            try { outsourceSearchWait?.Cancel(); outsourceSearchWait = null; } catch { }
+            try { outsourceRequest?.Cancel(); outsourceRequest?.Dispose(); outsourceRequest = null; } catch { }
+            outsourceGeneration++;
             dialog?.Hide();
         };
         SizeChanged += (_, _) => LayoutPanes();
@@ -525,6 +542,12 @@ public sealed partial class PersonnelView : Grid
         shopModeHeader.Children.Add(shopSearchBox);
         topStack.Children.Add(shopModeHeader);
 
+        outsourceModeHeader = Stack(6);
+        outsourceModeHeader.Visibility = Visibility.Collapsed;
+        outsourceModeHeader.Children.Add(Eyebrow("外包与计件定级"));
+        outsourceModeHeader.Children.Add(Text("全职与外包设计师的定级、结算可见性和工作台应用。", 11.5, false, true));
+        topStack.Children.Add(outsourceModeHeader);
+
         grid.Children.Add(topStack);
 
         var treeScroll = Scroll(organizations);
@@ -549,11 +572,15 @@ public sealed partial class PersonnelView : Grid
     private void RenderLeftModeSwitcher()
     {
         var p = P;
+        bool showOutsource = CanManageOutsourceGrading;
+        if (leftMode == "outsource" && !showOutsource)
+            leftMode = "org";
         var g = new Grid { ColumnSpacing = 3 };
-        g.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        g.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        int tabCount = showOutsource ? 3 : 2;
+        for (int i = 0; i < tabCount; i++)
+            g.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
 
-        Button MakeTab(string mode, string label)
+        Button MakeTab(string mode, string label, int column)
         {
             bool on = leftMode == mode;
             var btn = new Button
@@ -561,13 +588,16 @@ public sealed partial class PersonnelView : Grid
                 Content = new TextBlock
                 {
                     Text = label,
-                    FontSize = S(12),
+                    FontSize = S(showOutsource ? 11.5 : 12),
                     FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal,
                     Foreground = UiHelpers.Brush(on ? p.Fg : p.Muted),
-                    HorizontalAlignment = HorizontalAlignment.Center
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextWrapping = TextWrapping.NoWrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 },
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(6, 5, 6, 5),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                Padding = new Thickness(showOutsource ? 2 : 6, 5, showOutsource ? 2 : 6, 5),
                 MinHeight = 28,
                 CornerRadius = new CornerRadius(6),
                 Background = on ? UiHelpers.Brush(p.Card) : new SolidColorBrush(Colors.Transparent),
@@ -577,39 +607,83 @@ public sealed partial class PersonnelView : Grid
             ApplyFlatRowHoverResources(btn, false);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn, label);
             btn.Click += (_, _) => SwitchLeftMode(mode);
+            Grid.SetColumn(btn, column);
             return btn;
         }
 
-        g.Children.Add(MakeTab("org", "组织架构"));
-        var shopTab = MakeTab("shop", "店铺责任");
-        Grid.SetColumn(shopTab, 1);
-        g.Children.Add(shopTab);
+        g.Children.Add(MakeTab("org", "组织架构", 0));
+        g.Children.Add(MakeTab("shop", "店铺责任", 1));
+        if (showOutsource)
+            g.Children.Add(MakeTab("outsource", "外包与定级", 2));
         leftModeSwitcherHost.Child = g;
+    }
+
+    private void SyncLeftModeHeaders()
+    {
+        orgModeHeader.Visibility = leftMode == "org" ? Visibility.Visible : Visibility.Collapsed;
+        shopModeHeader.Visibility = leftMode == "shop" ? Visibility.Visible : Visibility.Collapsed;
+        outsourceModeHeader.Visibility = leftMode == "outsource" ? Visibility.Visible : Visibility.Collapsed;
+        if (rosterFilterTopHost != null)
+            rosterFilterTopHost.Visibility = leftMode == "org" ? Visibility.Visible : Visibility.Collapsed;
+        if (outsourceFilterHost != null)
+            outsourceFilterHost.Visibility = leftMode == "outsource" ? Visibility.Visible : Visibility.Collapsed;
+        if (rosterPagerHost != null)
+            rosterPagerHost.Visibility = leftMode == "org" ? Visibility.Visible : Visibility.Collapsed;
+        if (leftMode != "org")
+            orgFooterHost.Visibility = Visibility.Collapsed;
     }
 
     private void SwitchLeftMode(string mode)
     {
         if (leftMode == mode) return;
+        if (mode == "outsource" && !CanManageOutsourceGrading) return;
+        if (!Manager && mode != "outsource")
+        {
+            notice.Text = "当前账号缺少 OA 人事管理授权，可在「外包与定级」中维护档案与应用开关。";
+            return;
+        }
+        bool leavingOutsource = leftMode == "outsource";
+        if (leavingOutsource)
+        {
+            outsourceGeneration++;
+            try { outsourceRequest?.Cancel(); } catch { }
+        }
         leftMode = mode;
         RenderLeftModeSwitcher();
-        orgModeHeader.Visibility = mode == "org" ? Visibility.Visible : Visibility.Collapsed;
-        shopModeHeader.Visibility = mode == "shop" ? Visibility.Visible : Visibility.Collapsed;
+        SyncLeftModeHeaders();
 
         if (mode == "org")
         {
-            rosterFilterTopHost.Visibility = Visibility.Visible;
-            rosterPagerHost.Visibility = Visibility.Visible;
             RenderOrganizations();
             UpdateScopeSummary();
             _ = LoadRoster();
+            if (leavingOutsource)
+            {
+                if (store.SelectedPersonId is long id)
+                    _ = LoadPerson(id);
+                else
+                    RenderDetail();
+            }
+        }
+        else if (mode == "shop")
+        {
+            if (leavingOutsource)
+            {
+                selectedOutsource = null;
+                detail.Children.Clear();
+            }
+            RenderShopTree();
+            _ = LoadShopMembersView();
         }
         else
         {
-            rosterFilterTopHost.Visibility = Visibility.Collapsed;
-            rosterPagerHost.Visibility = Visibility.Collapsed;
-            orgFooterHost.Visibility = Visibility.Collapsed;
-            RenderShopTree();
-            _ = LoadShopMembersView();
+            try { listRequest?.Cancel(); } catch { }
+            try { detailRequest?.Cancel(); } catch { }
+            outsourceProfiles = [];
+            selectedOutsource = null;
+            RenderOutsourceRailHint();
+            UpdateScopeSummary();
+            _ = LoadOutsourceProfilesAsync();
         }
     }
 
@@ -942,6 +1016,40 @@ public sealed partial class PersonnelView : Grid
         };
         grid.Children.Add(rosterFilterTopHost);
 
+        outsourceSearchBox.FontSize = S(13);
+        outsourceSearchBox.TextChanged += async (_, _) =>
+        {
+            outsourceSearchWait?.Cancel();
+            var wait = new CancellationTokenSource();
+            outsourceSearchWait = wait;
+            try
+            {
+                await Task.Delay(320, wait.Token);
+                if (leftMode == "outsource")
+                    await LoadOutsourceProfilesAsync();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                if (ReferenceEquals(outsourceSearchWait, wait))
+                    outsourceSearchWait = null;
+                wait.Dispose();
+            }
+        };
+        var outsourceFilter = Stack(4);
+        outsourceFilter.Padding = new Thickness(14, 12, 14, 10);
+        outsourceFilter.Children.Add(outsourceSearchBox);
+        outsourceFilterHost = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            BorderBrush = UiHelpers.Brush(p.Line),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = outsourceFilter
+        };
+        grid.Children.Add(outsourceFilterHost);
+
         var scroller = Scroll(rows);
         Grid.SetRow(scroller, 1);
         grid.Children.Add(scroller);
@@ -1150,6 +1258,14 @@ public sealed partial class PersonnelView : Grid
 
     private void UpdateScopeSummary()
     {
+        if (leftMode == "outsource")
+        {
+            scopeSummary.Text = outsourceLoading
+                ? "外包与定级 · 正在读取档案…"
+                : $"外包与定级 · {outsourceProfiles.Count} 人";
+            return;
+        }
+
         if (leftMode == "shop")
         {
             var shop = shopDirectory.FirstOrDefault(s => s.ShopId == selectedShopId);
@@ -1205,13 +1321,16 @@ public sealed partial class PersonnelView : Grid
     {
         bool wide = ActualWidth >= 980, split = ActualWidth >= 680;
         orgPane.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-        orgFilterHost.Visibility = (wide || leftMode == "shop") ? Visibility.Collapsed : Visibility.Visible;
+        orgFilterHost.Visibility = (wide || leftMode == "shop" || leftMode == "outsource") ? Visibility.Collapsed : Visibility.Visible;
         if (back != null)
             back.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
-        bool showDetail = split || store.SelectedPersonId.HasValue;
+        if (outsourceBack != null)
+            outsourceBack.Visibility = leftMode == "outsource" && !split ? Visibility.Visible : Visibility.Collapsed;
+        bool hasSelection = leftMode == "outsource" ? selectedOutsource != null : store.SelectedPersonId.HasValue;
+        bool showDetail = split || hasSelection;
         detailPane.Visibility = showDetail ? Visibility.Visible : Visibility.Collapsed;
         rosterPane.Visibility = (!split && showDetail) ? Visibility.Collapsed : Visibility.Visible;
-        columns.ColumnDefinitions[0].Width = new(wide ? 236 : 0);
+        columns.ColumnDefinitions[0].Width = new(wide ? (CanManageOutsourceGrading ? 300 : 236) : 0);
         columns.ColumnDefinitions[1].Width = rosterPane.Visibility == Visibility.Collapsed ? new(0) : new(wide ? 378 : 334);
         columns.ColumnDefinitions[2].Width = showDetail ? new(1, GridUnitType.Star) : new(0);
     }
@@ -1238,12 +1357,22 @@ public sealed partial class PersonnelView : Grid
     {
         if (!Current || busy)
             return;
+
+        bool requestedOutsource = string.Equals(store.RequestedPeopleTab, "outsource", StringComparison.OrdinalIgnoreCase);
+        if (requestedOutsource)
+            store.RequestedPeopleTab = "roster";
+        bool openOutsource = requestedOutsource && CanManageOutsourceGrading;
+        if (openOutsource && topWorkspaceMode != "roster")
+            SwitchTopWorkspaceMode("roster");
+        if (openOutsource)
+            leftMode = "outsource";
+
         addAccount.Visibility = DirectoryAdmin ? Visibility.Visible : Visibility.Collapsed;
         if (manageOrgBtn != null) manageOrgBtn.Visibility = DirectoryAdmin ? Visibility.Visible : Visibility.Collapsed;
         sheetBtn.Visibility = Manager ? Visibility.Visible : Visibility.Collapsed;
-        columns.Visibility = Manager ? Visibility.Visible : Visibility.Collapsed;
+        columns.Visibility = (Manager || openOutsource) ? Visibility.Visible : Visibility.Collapsed;
         UpdateCommandStates();
-        if (!Manager)
+        if (!Manager && !openOutsource)
         {
             pageInfo.Text = "";
             completenessStrip.Visibility = Visibility.Collapsed;
@@ -1255,23 +1384,51 @@ public sealed partial class PersonnelView : Grid
             return;
         }
 
+        if (!Manager)
+        {
+            addAccount.Visibility = Visibility.Collapsed;
+            sheetBtn.Visibility = Visibility.Collapsed;
+            if (manageOrgBtn != null) manageOrgBtn.Visibility = Visibility.Collapsed;
+            if (presetManageBtn != null) presetManageBtn.Visibility = Visibility.Collapsed;
+            if (newOnboardingBtn != null) newOnboardingBtn.Visibility = Visibility.Collapsed;
+            scopeSummary.Visibility = Visibility.Visible;
+        }
+
         notice.Text = "";
-        allRosterCache = null;
-        shopDirectoryLoaded = false;
-        _ = LoadOrganizations();
+        RenderLeftModeSwitcher();
+        SyncLeftModeHeaders();
+        if (Manager)
+        {
+            allRosterCache = null;
+            shopDirectoryLoaded = false;
+            _ = LoadOrganizations();
+        }
         if (leftMode == "shop")
         {
             RenderShopTree();
             _ = LoadShopMembersView();
         }
+        else if (leftMode == "outsource")
+        {
+            if (openOutsource)
+            {
+                outsourceProfiles = [];
+                selectedOutsource = null;
+            }
+            RenderOutsourceRailHint();
+            _ = LoadOutsourceProfilesAsync();
+        }
         else
         {
             _ = LoadRoster();
         }
-        if (store.SelectedPersonId is long id)
-            _ = LoadPerson(id);
-        else
-            RenderDetail();
+        if (leftMode != "outsource")
+        {
+            if (store.SelectedPersonId is long id)
+                _ = LoadPerson(id);
+            else
+                RenderDetail();
+        }
     }
 
     private async Task LoadOrganizations()
@@ -2019,6 +2176,8 @@ public sealed partial class PersonnelView : Grid
 
     private async Task LoadRoster()
     {
+        if (leftMode == "outsource")
+            return;
         listRequest?.Cancel();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         listRequest = request;
@@ -2029,7 +2188,7 @@ public sealed partial class PersonnelView : Grid
         {
             var query = Query;
             var page = await Api.GetRosterAsync(query, request.Token);
-            if (request.IsCancellationRequested || !Current)
+            if (request.IsCancellationRequested || !Current || leftMode != "org")
                 return;
             var pages = Math.Max(1, (int)Math.Ceiling((double)page.Total / query.Size));
             if (query.Page > pages)
@@ -2166,6 +2325,8 @@ public sealed partial class PersonnelView : Grid
 
     private async Task LoadPerson(long id)
     {
+        if (leftMode == "outsource")
+            return;
         detailRequest?.Cancel();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         detailRequest = request;
@@ -2188,7 +2349,7 @@ public sealed partial class PersonnelView : Grid
         try
         {
             var person = await Api.GetPersonAsync(id, request.Token);
-            if (!Current || request.IsCancellationRequested)
+            if (!Current || request.IsCancellationRequested || leftMode == "outsource")
                 return;
             if (person.Id != id)
                 throw new InvalidDataException("档案响应与选中人员不一致。");
@@ -2202,7 +2363,7 @@ public sealed partial class PersonnelView : Grid
         }
         catch (Exception ex)
         {
-            if (Current && !request.IsCancellationRequested)
+            if (Current && !request.IsCancellationRequested && leftMode != "outsource")
             {
                 RenderDetail();
                 notice.Text = (readbackReceipt == null ? "" : readbackReceipt + " 档案回读：") + Message(ex);
@@ -2217,6 +2378,11 @@ public sealed partial class PersonnelView : Grid
 
     private void RenderDetail()
     {
+        if (leftMode == "outsource")
+        {
+            RenderOutsourceDetail();
+            return;
+        }
         detail.Children.Clear();
         LayoutPanes();
         back = null;
@@ -2390,8 +2556,14 @@ public sealed partial class PersonnelView : Grid
             BorderBrush = UiHelpers.Brush(pal.Line),
             BorderThickness = new Thickness(0, 0, 0, 1)
         };
-        var tabRow = Row(20);
-        foreach (string section in new[] { "档案", "合同", "薪酬", "任职异动", "店铺", "交接" })
+        bool showAppGrants = p.Id > 0 && (store.CanManageAppGrants || p.Id == store.CurrentUserId);
+        if (!showAppGrants && detailSection == "应用授权")
+            detailSection = "档案";
+        var sections = new List<string> { "档案", "合同", "薪酬", "任职异动", "店铺", "交接" };
+        if (showAppGrants)
+            sections.Add("应用授权");
+        var tabRow = Row(14);
+        foreach (string section in sections)
         {
             bool isOn = detailSection == section;
             var tabStack = new StackPanel { Spacing = 8 };
@@ -2426,7 +2598,14 @@ public sealed partial class PersonnelView : Grid
             };
             tabRow.Children.Add(tabBtn);
         }
-        tabBar.Child = tabRow;
+        tabBar.Child = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollMode = ScrollMode.Auto,
+            VerticalScrollMode = ScrollMode.Disabled,
+            Content = tabRow
+        };
         detail.Children.Add(tabBar);
 
         if (detailSection == "档案")
@@ -2493,6 +2672,12 @@ public sealed partial class PersonnelView : Grid
                 termSection.Children.Add(UiHelpers.Card(termList, pal, new Thickness(0), 10));
                 detail.Children.Add(termSection);
             }
+            return;
+        }
+
+        if (detailSection == "应用授权")
+        {
+            RenderPersonAppGrantSection(p);
             return;
         }
 
@@ -2741,6 +2926,334 @@ public sealed partial class PersonnelView : Grid
         {
             if (!string.IsNullOrWhiteSpace(opt.Id) && !string.IsNullOrWhiteSpace(opt.Name))
                 shopLabels[opt.Id] = opt.Label;
+        }
+    }
+
+    private void RenderPersonAppGrantSection(OaPersonDto person)
+    {
+        if (person.Id <= 0)
+        {
+            detail.Children.Add(Text("该档案还没有有效的用户编号，暂时不能配置应用授权。", 13, false, true));
+            return;
+        }
+
+        detail.Children.Add(Text("在这里开关这名同事的工作台应用。店铺范围为「仅负责的店铺」时，可直接管理负责店铺。", 12.5, false, true));
+        var editor = EnsurePersonGrantEditor();
+        detail.Children.Add(editor);
+        editor.LoadForUser(person.Id, person.Name);
+    }
+
+    private AppGrantEditorControl EnsurePersonGrantEditor()
+    {
+        personGrantEditor = new AppGrantEditorControl(store, () =>
+        {
+            if (selected is { Id: > 0 } person)
+                OpenPersonShopBindings(person.Id);
+        });
+        return personGrantEditor;
+    }
+
+    private AppGrantEditorControl EnsureOutsourceGrantEditor()
+    {
+        outsourceGrantEditor = new AppGrantEditorControl(store, () =>
+        {
+            if (selectedOutsource is { UserId: > 0 } prof)
+                OpenPersonShopBindings(prof.UserId);
+        });
+        return outsourceGrantEditor;
+    }
+
+    /// <summary>从应用授权里的「管理负责店铺」切到该同事的店铺责任页。</summary>
+    private void OpenPersonShopBindings(long userId)
+    {
+        if (userId <= 0)
+            return;
+        outsourceGeneration++;
+        try { outsourceRequest?.Cancel(); } catch { }
+        detailSection = "店铺";
+        selectedDetailId = userId;
+        store.SelectedPersonId = userId;
+        if (leftMode == "outsource")
+        {
+            leftMode = "org";
+            RenderLeftModeSwitcher();
+            SyncLeftModeHeaders();
+            RenderOrganizations();
+            UpdateScopeSummary();
+            _ = LoadRoster();
+        }
+        _ = LoadPerson(userId);
+    }
+
+    private void RenderOutsourceRailHint()
+    {
+        organizations.Children.Clear();
+        var hint = Stack(6);
+        hint.Padding = new Thickness(8, 8, 8, 8);
+        hint.Children.Add(Text("选定一名设计师后，右侧可同时改定级档案，并开关定制交稿台、计件与结算等应用。", 12, false, true));
+        organizations.Children.Add(hint);
+    }
+
+    private void ShowOutsourceLoading()
+    {
+        rows.Children.Clear();
+        var loading = Row(8);
+        loading.Padding = new Thickness(14, 18, 14, 12);
+        loading.Children.Add(new ProgressRing { Width = 14, Height = 14, IsActive = true });
+        loading.Children.Add(Text("正在读取定级档案…", 12.5, false, true));
+        rows.Children.Add(loading);
+    }
+
+    private async Task LoadOutsourceProfilesAsync(long? preferUserId = null)
+    {
+        if (leftMode != "outsource")
+            return;
+        var generation = ++outsourceGeneration;
+        try { outsourceRequest?.Cancel(); } catch { }
+        var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        outsourceRequest = request;
+        var token = request.Token;
+        outsourceLoading = true;
+        var keepId = preferUserId ?? selectedOutsource?.UserId;
+        if (outsourceProfiles.Count == 0)
+        {
+            ShowOutsourceLoading();
+            if (selectedOutsource == null)
+                RenderOutsourceDetail();
+        }
+        UpdateScopeSummary();
+        try
+        {
+            var q = outsourceSearchBox.Text.Trim();
+            var page = await store.Api.WorkbenchAdmin.ListProfilesAsync(
+                string.IsNullOrWhiteSpace(q) ? null : q,
+                page: 1,
+                pageSize: 100,
+                ct: token);
+            if (generation != outsourceGeneration || token.IsCancellationRequested || !Current || leftMode != "outsource")
+                return;
+            outsourceProfiles = page.Data ?? [];
+            selectedOutsource = keepId is long uid
+                ? outsourceProfiles.FirstOrDefault(x => x.UserId == uid)
+                : null;
+            if (selectedOutsource == null && outsourceProfiles.Count > 0 && ActualWidth >= 680)
+                selectedOutsource = outsourceProfiles[0];
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || generation != outsourceGeneration)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (generation == outsourceGeneration && Current && leftMode == "outsource")
+            {
+                outsourceProfiles = [];
+                selectedOutsource = null;
+                notice.Text = Message(ex);
+            }
+        }
+        finally
+        {
+            if (generation == outsourceGeneration)
+            {
+                outsourceLoading = false;
+                if (Current && leftMode == "outsource" && !token.IsCancellationRequested)
+                {
+                    RenderOutsourceList();
+                    RenderOutsourceDetail();
+                    UpdateScopeSummary();
+                }
+                if (ReferenceEquals(outsourceRequest, request))
+                    outsourceRequest = null;
+            }
+        }
+    }
+
+    private void RenderOutsourceList()
+    {
+        if (leftMode != "outsource")
+            return;
+        rows.Children.Clear();
+        var pal = P;
+        rows.Children.Add(MakeSectionHeader(outsourceProfiles.Count > 0 ? $"定级档案（{outsourceProfiles.Count} 人）" : "定级档案", pal));
+        if (outsourceProfiles.Count == 0)
+        {
+            var empty = Stack(6);
+            empty.Padding = new Thickness(16, 28, 16, 20);
+            empty.Children.Add(Text(string.IsNullOrWhiteSpace(outsourceSearchBox.Text) ? "暂无工作台定级档案。" : "没有匹配的定级档案。", 13.5, true));
+            empty.Children.Add(Text("可搜索姓名、人员编号或职级。全职与外包设计师都会出现在这里。", 12.5, false, true));
+            rows.Children.Add(empty);
+            return;
+        }
+
+        foreach (var prof in outsourceProfiles)
+            rows.Children.Add(MakeOutsourceProfileRow(prof));
+    }
+
+    private Border MakeOutsourceProfileRow(AssetWorkbenchProfileDto prof)
+    {
+        var pal = P;
+        bool on = selectedOutsource?.UserId == prof.UserId && prof.UserId > 0;
+        var rowGrid = new Grid { ColumnSpacing = 8 };
+        rowGrid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        rowGrid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        rowGrid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+
+        rowGrid.Children.Add(new Border
+        {
+            Width = 3,
+            Height = 28,
+            CornerRadius = new CornerRadius(1.5),
+            Background = on ? UiHelpers.Brush(pal.Accent) : new SolidColorBrush(Colors.Transparent),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var name = string.IsNullOrWhiteSpace(prof.RealName) ? $"用户 {prof.UserId}" : prof.RealName;
+        var no = string.IsNullOrWhiteSpace(prof.PersonnelNo) ? $"UID {prof.UserId}" : prof.PersonnelNo;
+        var grade = string.IsNullOrWhiteSpace(prof.JobGrade) ? "未定级" : prof.JobGrade;
+        var info = Stack(3);
+        info.VerticalAlignment = VerticalAlignment.Center;
+        info.Children.Add(Text(name, 14, true));
+        var sub = Text($"{no} · {WorkspaceStore.MapWorkerTypeLabel(prof.WorkerType)} · {grade}", 12, false, true);
+        sub.TextTrimming = TextTrimming.CharacterEllipsis;
+        info.Children.Add(sub);
+        Grid.SetColumn(info, 1);
+        rowGrid.Children.Add(info);
+
+        var vis = prof.SettlementVisible != false;
+        var pill = UiHelpers.StatusPill(vis ? "结算可见" : "金额已隐藏", pal, S(10.5));
+        pill.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(pill, 2);
+        rowGrid.Children.Add(pill);
+
+        var button = new Button
+        {
+            Tag = prof.UserId,
+            Content = rowGrid,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(11, 10, 12, 10),
+            CornerRadius = new CornerRadius(0),
+            Background = on ? UiHelpers.Brush(pal.AccentSoft) : new SolidColorBrush(Colors.Transparent),
+            BorderBrush = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0)
+        };
+        ApplyFlatRowHoverResources(button, on);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
+        var cap = prof;
+        button.Click += (_, _) =>
+        {
+            selectedOutsource = cap;
+            RenderOutsourceList();
+            RenderOutsourceDetail();
+        };
+
+        return new Border
+        {
+            BorderBrush = UiHelpers.Brush(pal.Line),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = button
+        };
+    }
+
+    private void RenderOutsourceDetail()
+    {
+        if (leftMode != "outsource")
+            return;
+        detail.Children.Clear();
+        outsourceBack = null;
+        LayoutPanes();
+
+        var prof = selectedOutsource;
+        if (prof == null || prof.UserId <= 0)
+        {
+            var empty = Stack(6);
+            empty.Padding = new Thickness(0, 32, 0, 0);
+            empty.Children.Add(Text("选择一条定级档案", 15, true));
+            empty.Children.Add(Text("可在同一页维护职级、客户端结算金额可见性，以及定制交稿台、计件与结算等应用开关。", 12.5, false, true));
+            detail.Children.Add(empty);
+            LayoutPanes();
+            return;
+        }
+
+        var pal = P;
+        outsourceBack = ActionButton("← 返回定级列表", () =>
+        {
+            selectedOutsource = null;
+            RenderOutsourceList();
+            RenderOutsourceDetail();
+        });
+        outsourceBack.Visibility = ActualWidth < 680 ? Visibility.Visible : Visibility.Collapsed;
+        detail.Children.Add(outsourceBack);
+
+        var name = string.IsNullOrWhiteSpace(prof.RealName) ? $"用户 {prof.UserId}" : prof.RealName;
+        var grade = string.IsNullOrWhiteSpace(prof.JobGrade) ? "未定级" : prof.JobGrade;
+        var vis = prof.SettlementVisible != false;
+        var summary = Stack(10);
+        summary.Children.Add(Text(name, 21, true));
+        var meta = Row(8);
+        meta.Children.Add(UiHelpers.StatusPill(WorkspaceStore.MapWorkerTypeLabel(prof.WorkerType), pal, S(11)));
+        meta.Children.Add(UiHelpers.StatusPill(grade, pal, S(11)));
+        meta.Children.Add(UiHelpers.StatusPill(vis ? "结算可见" : "金额已隐藏", pal, S(11)));
+        if (prof.AccessDisabled)
+            meta.Children.Add(UiHelpers.StatusPill("账号停用", pal, S(11)));
+        summary.Children.Add(meta);
+        summary.Children.Add(new TextBlock
+        {
+            Text = $"人员编号 {Show(prof.PersonnelNo)}    ·    UID {prof.UserId}",
+            FontFamily = FontCatalog.MonospaceFont,
+            FontSize = S(12),
+            Foreground = UiHelpers.Brush(pal.Muted),
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        var actions = Row(8);
+        var cap = prof;
+        actions.Children.Add(ActionButton("编辑定级档案", () => _ = EditOutsourceProfileAsync(cap), primary: true));
+        actions.Children.Add(ActionButton(vis ? "隐藏客户端结算金额" : "恢复客户端结算金额", () => _ = ToggleOutsourceVisibilityAsync(cap)));
+        summary.Children.Add(actions);
+        detail.Children.Add(UiHelpers.Card(summary, pal));
+
+        detail.Children.Add(Eyebrow("工作台应用授权"));
+        var editor = EnsureOutsourceGrantEditor();
+        detail.Children.Add(editor);
+        editor.LoadForUser(prof.UserId, name);
+        LayoutPanes();
+    }
+
+    private async Task EditOutsourceProfileAsync(AssetWorkbenchProfileDto prof)
+    {
+        if (XamlRoot == null)
+        {
+            store.ShowToast("窗口尚未就绪，请稍后再编辑定级档案", "warn");
+            return;
+        }
+        try
+        {
+            await SettlementWorkbenchDialogs.ShowEditProfileDialogAsync(store, XamlRoot, prof);
+        }
+        catch (Exception ex)
+        {
+            store.ShowToast($"打开定级档案失败：{ex.Message}", "warn");
+            return;
+        }
+        if (leftMode == "outsource")
+            await LoadOutsourceProfilesAsync(prof.UserId);
+    }
+
+    private async Task ToggleOutsourceVisibilityAsync(AssetWorkbenchProfileDto prof)
+    {
+        var vis = prof.SettlementVisible != false;
+        try
+        {
+            await store.Api.WorkbenchAdmin.SetSettlementVisibilityAsync(prof.UserId, !vis);
+            store.ShowToast($"已将「{prof.RealName}」结算页设为{(!vis ? "可见" : "隐藏")}", "checkmark");
+            if (leftMode == "outsource")
+                await LoadOutsourceProfilesAsync(prof.UserId);
+        }
+        catch (Exception ex)
+        {
+            store.ShowToast($"切换可见性失败：{ex.Message}", "warn");
         }
     }
 }

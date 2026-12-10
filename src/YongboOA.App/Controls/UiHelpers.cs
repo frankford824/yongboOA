@@ -689,4 +689,310 @@ public static class UiHelpers
             // 无效图片流时不崩溃
         }
     }
+
+    // =========================================================================
+    // 全局统一原生日期选择器（CalendarDatePicker）与年月 12 宫格选择器（MonthPicker）
+    // =========================================================================
+
+    /// <summary>创建统一深浅色风格与 YYYY-MM-DD 格式的 WinUI 3 原生日期选择器。</summary>
+    public static CalendarDatePicker CreateDatePicker(
+        string? initialDate,
+        ThemePalette p,
+        string? header = null,
+        string placeholder = "选择日期",
+        bool defaultToToday = false,
+        Action<string>? onChanged = null)
+    {
+        var picker = new CalendarDatePicker
+        {
+            Header = header,
+            PlaceholderText = placeholder,
+            DateFormat = "{year.full}-{month.integer(2)}-{day.integer(2)}",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            RequestedTheme = p.IsDark ? ElementTheme.Dark : ElementTheme.Light
+        };
+
+        if (!string.IsNullOrWhiteSpace(initialDate) &&
+            DateTimeOffset.TryParseExact(initialDate.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsed))
+        {
+            picker.Date = parsed;
+        }
+        else if (defaultToToday)
+        {
+            picker.Date = DateTimeOffset.Now.Date;
+        }
+
+        if (onChanged != null)
+        {
+            picker.DateChanged += (_, args) =>
+            {
+                if (args.NewDate.HasValue)
+                    onChanged(args.NewDate.Value.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+            };
+        }
+
+        return picker;
+    }
+
+    public static string ReadDateString(CalendarDatePicker picker, string fallback = "")
+        => picker.Date?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? fallback;
+
+    /// <summary>
+    /// 创建原生 12 宫格年月选择器（支持工具栏紧凑模式 + 左右快捷翻月，也支持带 Header 的表单模式）。
+    /// 返回控件元素与当前选中月份读取委托（格式 YYYY-MM）。
+    /// </summary>
+    public static (FrameworkElement Element, Func<string> GetValue) CreateMonthPicker(
+        string? initialMonth,
+        ThemePalette p,
+        double fontSize = 12.5,
+        string? header = null,
+        bool showStepArrows = true,
+        Action<string>? onChanged = null)
+    {
+        var now = DateTime.Now;
+        var selYear = now.Year;
+        var selMonth = now.Month;
+
+        if (!string.IsNullOrWhiteSpace(initialMonth))
+        {
+            var parts = initialMonth.Trim().Split('-');
+            if (parts.Length >= 2 && int.TryParse(parts[0], out var y) && int.TryParse(parts[1], out var m) && y is >= 2000 and <= 2100 && m is >= 1 and <= 12)
+            {
+                selYear = y;
+                selMonth = m;
+            }
+        }
+
+        string FormatYm(int y, int m) => $"{y:D4}-{m:D2}";
+
+        var labelText = new TextBlock
+        {
+            Text = $"{selYear}年{selMonth:D2}月",
+            FontFamily = FontCatalog.MonospaceFont,
+            FontSize = fontSize,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = Brush(p.Fg),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var triggerContent = new Grid { ColumnSpacing = 8 };
+        triggerContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        triggerContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        triggerContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        triggerContent.Children.Add(Icon("clock", Math.Max(12, fontSize - 0.5), Brush(p.AccentFg)));
+        Grid.SetColumn(labelText, 1);
+        triggerContent.Children.Add(labelText);
+        var chev = Icon("chevron.down", 10, Brush(p.Muted));
+        Grid.SetColumn(chev, 2);
+        triggerContent.Children.Add(chev);
+
+        var mainBtn = new Button
+        {
+            Content = triggerContent,
+            Padding = new Thickness(11, 6, 10, 6),
+            MinHeight = 32,
+            MinWidth = string.IsNullOrWhiteSpace(header) ? 132 : 0,
+            HorizontalAlignment = string.IsNullOrWhiteSpace(header) ? HorizontalAlignment.Left : HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            CornerRadius = new CornerRadius(8),
+            Background = Brush(p.Card),
+            BorderBrush = Brush(p.LineStrong),
+            BorderThickness = new Thickness(1)
+        };
+        ApplySurfaceHover(mainBtn, p, false, p.Card, bordered: true);
+
+        var flyout = new Flyout
+        {
+            FlyoutPresenterStyle = BuildFlyoutPresenterStyle(p, padding: 12),
+            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom,
+            ShouldConstrainToRootBounds = true
+        };
+
+        void CommitSelection(int y, int m, bool closeFlyout)
+        {
+            selYear = Math.Clamp(y, 2000, 2100);
+            selMonth = Math.Clamp(m, 1, 12);
+            labelText.Text = $"{selYear}年{selMonth:D2}月";
+            if (closeFlyout) flyout.Hide();
+            onChanged?.Invoke(FormatYm(selYear, selMonth));
+        }
+
+        void BuildFlyoutBody(int displayYear)
+        {
+            var box = new StackPanel { Spacing = 10, Width = 248 };
+
+            // 顶部年份切换条
+            var yrBar = new Grid { ColumnSpacing = 6 };
+            yrBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            yrBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            yrBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var prevYr = new Button
+            {
+                Content = Icon("chevron.left", 11, Brush(p.Fg)),
+                Padding = new Thickness(8, 5, 8, 5),
+                MinHeight = 0,
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0)
+            };
+            ApplySurfaceHover(prevYr, p, false, transparentWhenIdle: true);
+            prevYr.Click += (_, _) => BuildFlyoutBody(Math.Max(2000, displayYear - 1));
+            yrBar.Children.Add(prevYr);
+
+            var yrText = new TextBlock
+            {
+                Text = $"{displayYear} 年",
+                FontSize = 13.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brush(p.Fg),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(yrText, 1);
+            yrBar.Children.Add(yrText);
+
+            var nextYr = new Button
+            {
+                Content = Icon("chevron.right", 11, Brush(p.Fg)),
+                Padding = new Thickness(8, 5, 8, 5),
+                MinHeight = 0,
+                CornerRadius = new CornerRadius(6),
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0)
+            };
+            ApplySurfaceHover(nextYr, p, false, transparentWhenIdle: true);
+            nextYr.Click += (_, _) => BuildFlyoutBody(Math.Min(2100, displayYear + 1));
+            Grid.SetColumn(nextYr, 2);
+            yrBar.Children.Add(nextYr);
+            box.Children.Add(yrBar);
+
+            // 3 × 4 月份宫格
+            var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
+            for (var c = 0; c < 4; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (var r = 0; r < 3; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            for (var m = 1; m <= 12; m++)
+            {
+                var capM = m;
+                var isSelected = displayYear == selYear && m == selMonth;
+                var isCurrentMonth = displayYear == now.Year && m == now.Month;
+
+                var mBtn = new Button
+                {
+                    Content = new TextBlock
+                    {
+                        Text = $"{m}月",
+                        FontSize = 12,
+                        FontWeight = isSelected ? FontWeights.Bold : FontWeights.Normal,
+                        Foreground = isSelected ? new SolidColorBrush(Colors.White) : (isCurrentMonth ? Brush(p.AccentFg) : Brush(p.Fg))
+                    },
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Padding = new Thickness(0, 7, 0, 7),
+                    MinHeight = 0,
+                    CornerRadius = new CornerRadius(7),
+                    Background = isSelected ? AccentGradient(p) : (isCurrentMonth ? Brush(p.AccentSoft) : Brush(p.Feed)),
+                    BorderBrush = isCurrentMonth && !isSelected ? Brush(p.AccentLine) : new SolidColorBrush(Colors.Transparent),
+                    BorderThickness = new Thickness(1)
+                };
+                if (!isSelected) ApplySurfaceHover(mBtn, p, isCurrentMonth, p.Feed, bordered: isCurrentMonth);
+                mBtn.Click += (_, _) => CommitSelection(displayYear, capM, closeFlyout: true);
+
+                Grid.SetRow(mBtn, (m - 1) / 4);
+                Grid.SetColumn(mBtn, (m - 1) % 4);
+                grid.Children.Add(mBtn);
+            }
+            box.Children.Add(grid);
+
+            // 底部快捷栏：本月
+            box.Children.Add(HairlineHorizontal(p));
+            var foot = new Grid();
+            var curBtn = GhostButton($"回到本月（{now:yyyy-MM}）", p, 11.5, () => CommitSelection(now.Year, now.Month, closeFlyout: true));
+            curBtn.HorizontalAlignment = HorizontalAlignment.Center;
+            foot.Children.Add(curBtn);
+            box.Children.Add(foot);
+
+            flyout.Content = box;
+        }
+
+        flyout.Opening += (_, _) =>
+        {
+            try
+            {
+                if (mainBtn.XamlRoot != null)
+                {
+                    var pt = mainBtn.TransformToVisual(null).TransformPoint(new Point(0, 0));
+                    var rootW = mainBtn.XamlRoot.Size.Width;
+                    flyout.Placement = (rootW - pt.X) < 300
+                        ? Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight
+                        : Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft;
+                }
+            }
+            catch { }
+            BuildFlyoutBody(selYear);
+        };
+        flyout.Closed += (_, _) => flyout.Content = null;
+        mainBtn.Flyout = flyout;
+
+        FrameworkElement control;
+        if (showStepArrows)
+        {
+            var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+
+            var prevBtn = new Button
+            {
+                Content = Icon("chevron.left", 11, Brush(p.Sub)),
+                Padding = new Thickness(8, 6, 8, 6),
+                MinHeight = 32,
+                CornerRadius = new CornerRadius(8),
+                Background = Brush(p.Card),
+                BorderBrush = Brush(p.LineStrong),
+                BorderThickness = new Thickness(1)
+            };
+            ToolTipService.SetToolTip(prevBtn, "上个月");
+            ApplySurfaceHover(prevBtn, p, false, p.Card, bordered: true);
+            prevBtn.Click += (_, _) =>
+            {
+                var dt = new DateTime(selYear, selMonth, 1).AddMonths(-1);
+                CommitSelection(dt.Year, dt.Month, closeFlyout: false);
+            };
+
+            var nextBtn = new Button
+            {
+                Content = Icon("chevron.right", 11, Brush(p.Sub)),
+                Padding = new Thickness(8, 6, 8, 6),
+                MinHeight = 32,
+                CornerRadius = new CornerRadius(8),
+                Background = Brush(p.Card),
+                BorderBrush = Brush(p.LineStrong),
+                BorderThickness = new Thickness(1)
+            };
+            ToolTipService.SetToolTip(nextBtn, "下个月");
+            ApplySurfaceHover(nextBtn, p, false, p.Card, bordered: true);
+            nextBtn.Click += (_, _) =>
+            {
+                var dt = new DateTime(selYear, selMonth, 1).AddMonths(1);
+                CommitSelection(dt.Year, dt.Month, closeFlyout: false);
+            };
+
+            strip.Children.Add(prevBtn);
+            strip.Children.Add(mainBtn);
+            strip.Children.Add(nextBtn);
+            control = strip;
+        }
+        else
+        {
+            control = mainBtn;
+        }
+
+        if (!string.IsNullOrWhiteSpace(header))
+        {
+            var wrap = new StackPanel { Spacing = 6 };
+            wrap.Children.Add(new TextBlock { Text = header, FontSize = 13, Foreground = Brush(p.Fg) });
+            wrap.Children.Add(control);
+            return (wrap, () => FormatYm(selYear, selMonth));
+        }
+
+        return (control, () => FormatYm(selYear, selMonth));
+    }
 }

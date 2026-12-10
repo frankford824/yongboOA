@@ -318,6 +318,46 @@ public sealed class SettingsWindow : Window
             card.Children.Add(btnRow);
         }));
 
+        sp.Children.Add(SectionCard("本地缓存", p, card =>
+        {
+            var (thumbBytes, thumbCount, previewBytes, previewCount) = LocalMediaCache.GetCacheSummary();
+            card.Children.Add(SettingRow("缩略图缓存", new TextBlock
+            {
+                Text = thumbCount > 0 ? $"{WorkspaceStore.FormatBytes(thumbBytes)}（{thumbCount} 个文件）" : "暂无缓存",
+                FontSize = 12,
+                Foreground = UiHelpers.Brush(p.Sub)
+            }, p));
+            card.Children.Add(SettingRow("预览文件缓存", new TextBlock
+            {
+                Text = previewCount > 0 ? $"{WorkspaceStore.FormatBytes(previewBytes)}（{previewCount} 个文件）" : "暂无缓存",
+                FontSize = 12,
+                Foreground = UiHelpers.Brush(p.Sub)
+            }, p));
+            card.Children.Add(new TextBlock
+            {
+                Text = "已看过的缩略图、图片与 PDF 会保存在本机，再次查看直接秒开且不重复消耗服务器带宽，超过上限自动清理。",
+                FontSize = 11.5,
+                Foreground = UiHelpers.Brush(p.Muted),
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            var cacheRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            cacheRow.Children.Add(UiHelpers.QuietButton("清理本地缓存", p, 12, false, () =>
+            {
+                var freed = LocalMediaCache.ClearAllCache();
+                _store.InvalidateAssetsBrowseCache(includeMeta: true);
+                _store.Api.Transfer.ClearPreviewCache();
+                _store.ShowToast(freed > 0 ? $"已清理本地缓存，释放 {WorkspaceStore.FormatBytes(freed)}" : "本地缓存已清空", "checkmark");
+                SelectTab(SettingsTab.Workspace);
+            }));
+            cacheRow.Children.Add(UiHelpers.QuietButton("打开缓存目录", p, 12, false, () =>
+            {
+                try { Directory.CreateDirectory(LocalMediaCache.CacheRootDir); } catch { }
+                Win32WindowHelper.RevealInExplorer(LocalMediaCache.CacheRootDir);
+            }));
+            card.Children.Add(cacheRow);
+        }));
+
         return sp;
     }
 

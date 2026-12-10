@@ -206,11 +206,13 @@ public static class Win32WindowHelper
         {
             if (MicaController.IsSupported())
             {
+                if (window.SystemBackdrop is MicaBackdrop) return;
                 window.SystemBackdrop = new MicaBackdrop();
                 return;
             }
             if (DesktopAcrylicController.IsSupported())
             {
+                if (window.SystemBackdrop is DesktopAcrylicBackdrop) return;
                 window.SystemBackdrop = new DesktopAcrylicBackdrop();
             }
         }

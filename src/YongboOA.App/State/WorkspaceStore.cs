@@ -32,6 +32,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
     private readonly ConcurrentDictionary<UploadItem, CancellationTokenSource> _activeUploadCts = new();
     private readonly ConcurrentDictionary<OaModule, DateTimeOffset> _moduleLastLoaded = new();
     private readonly ConcurrentDictionary<OaModule, int> _moduleLoadingFlags = new();
+    private int _reconLoadSeq;
 
     public YongboApiFacade Api { get; }
     public AppSettings Settings { get; }
@@ -40,6 +41,29 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
     public Dictionary<string, List<ThreadMessage>> Threads { get; } = [];
     public Dictionary<string, List<TaskFileEntry>> TaskFilesByTaskId { get; } = [];
     public Dictionary<string, byte[]> TaskPreviewBytesByTaskId { get; } = [];
+    private readonly Queue<string> _taskPreviewOrder = new();
+    private long _taskPreviewTotalBytes;
+    private const int MaxTaskPreviewCount = 16;
+    private const long MaxTaskPreviewBytes = 32L * 1024 * 1024;
+
+    private void CacheTaskPreviewBytes(string taskId, byte[] bytes)
+    {
+        if (TaskPreviewBytesByTaskId.TryGetValue(taskId, out var old))
+            _taskPreviewTotalBytes -= old.Length;
+        else
+            _taskPreviewOrder.Enqueue(taskId);
+
+        TaskPreviewBytesByTaskId[taskId] = bytes;
+        _taskPreviewTotalBytes += bytes.Length;
+
+        while ((TaskPreviewBytesByTaskId.Count > MaxTaskPreviewCount || _taskPreviewTotalBytes > MaxTaskPreviewBytes) && _taskPreviewOrder.Count > 1)
+        {
+            var oldest = _taskPreviewOrder.Dequeue();
+            if (oldest == taskId) { _taskPreviewOrder.Enqueue(oldest); break; }
+            if (TaskPreviewBytesByTaskId.Remove(oldest, out var evicted))
+                _taskPreviewTotalBytes -= evicted.Length;
+        }
+    }
     public HashSet<string> LoadingPreviewTaskIds { get; } = [];
     public List<ApprovalBill> Bills { get; private set; } = [];
     public List<UploadItem> Uploads { get; private set; } = [];
@@ -86,9 +110,44 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
     public List<OaFinanceTemplateDto> FinancePublishedTemplates { get; private set; } = [];
     public OaFinanceDocumentCountsDto? FinanceDocCounts { get; private set; }
     public long CurrentUserId => LiveSession?.OaActor?.Id > 0 ? LiveSession.OaActor.Id : (LiveSession?.User?.Id ?? 0);
+
+    public DataVisibilityDto EffectiveDataVisibility => ResolveEffectiveGrants().Visibility;
+
+    public bool CanViewCostData => EffectiveDataVisibility.CanViewCost;
+
+    public bool ShowShopScopeSelector =>
+        !string.Equals(EffectiveDataVisibility.ShopScopeMode, "none", StringComparison.OrdinalIgnoreCase)
+        && (HasAppAccess(AppGrantCodes.CommerceOrders) || HasAppAccess(AppGrantCodes.ScmInventory) || HasAppAccess(AppGrantCodes.OrgManagement));
+
+    public bool CanManageAppGrants =>
+        IsSuperAdminUser
+        || string.Equals(GetAppAccessLevel(AppGrantCodes.OrgManagement), AppGrantLevels.Super, StringComparison.OrdinalIgnoreCase)
+        || HasRawAction("access.manage");
+
+    public string GetAppAccessLevel(string appCode)
+    {
+        var apps = ResolveEffectiveGrants().Apps;
+        if (!string.IsNullOrWhiteSpace(appCode) && apps.TryGetValue(appCode.Trim(), out var level) && !string.IsNullOrWhiteSpace(level))
+            return level;
+        return AppGrantLevels.None;
+    }
+
+    public bool HasAppAccess(string appCode) => AppGrantCodes.IsGranted(GetAppAccessLevel(appCode));
+
+    public bool CanAccessModule(OaModule module)
+    {
+        if (module is OaModule.Work or OaModule.Im or OaModule.Inbox)
+            return true;
+        if (!IsLiveConnected || Api.Transport.AuthMode == ApiAuthMode.DemoOffline)
+            return true;
+        var code = OaModuleCatalog.AppCodeForModule(module);
+        return string.IsNullOrEmpty(code) || HasAppAccess(code);
+    }
     public string? SelectedBillId { get; private set; }
     public string? SelectedOrderId { get; private set; }
     public string? SelectedReconShopId { get; private set; }
+    public string ReconBusinessMonth { get; private set; } = DriveUploadPlanner.CurrentBusinessMonth();
+    public string RequestedPeopleTab { get; set; } = "roster";
     public string OrderSearchQuery { get; set; } = "";
     public string OrderFilterView { get; private set; } = "全部";
     public string GoodsFilter { get; private set; } = "全部";
@@ -663,6 +722,11 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         DashTotalGross = 0;
         DashTotalOrders = 0;
         ClearScmState();
+        InvalidateAssetsBrowseCache(includeMeta: true);
+        ClearSettlementState();
+        TaskPreviewBytesByTaskId.Clear();
+        _taskPreviewOrder.Clear();
+        _taskPreviewTotalBytes = 0;
     }
 
     private void OnTransportUnauthorized(YongboApiException ex)
@@ -798,6 +862,67 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         OpenModule(OaModule.Recon);
     }
 
+    public void SetReconBusinessMonth(string month)
+    {
+        var normalized = NormalizeYearMonth(month);
+        if (normalized == null || ReconBusinessMonth == normalized) return;
+        ReconBusinessMonth = normalized;
+        _moduleLastLoaded.TryRemove(OaModule.Recon, out _);
+        ModuleDataChanged?.Invoke(OaModule.Recon);
+        _ = RefreshLiveReconAsync(force: true);
+    }
+
+    public void OpenMaterialLibraryForSku(string skuCode)
+    {
+        AssetsActiveTab = "sku";
+        AssetsSkuQuery = (skuCode ?? "").Trim();
+        _moduleLastLoaded.TryRemove(OaModule.Assets, out _);
+        OpenModule(OaModule.Assets);
+        ModuleDataChanged?.Invoke(OaModule.Assets);
+        _ = RefreshUnifiedAssetsWorkbenchAsync(force: true);
+    }
+
+    public void OpenScmForSku(string skuCode)
+    {
+        var sku = (skuCode ?? "").Trim();
+        if (sku.Length == 0) return;
+        var known = _scmSkus.FirstOrDefault(row => string.Equals(row.SkuId, sku, StringComparison.OrdinalIgnoreCase));
+        ScmActiveTab = "skus";
+        ScmPageOffset = 0;
+        ScmSearchQuery = sku;
+        OpenModule(OaModule.Goods);
+        SubmitScmSearch(sku);
+        SelectScmSku(known?.SkuId ?? sku, known);
+    }
+
+    public void OpenSettlementForMonth(string month)
+    {
+        var normalized = NormalizeYearMonth(month);
+        if (normalized != null && SettleBusinessMonth != normalized)
+            SettleBusinessMonth = normalized;
+        _moduleLastLoaded.TryRemove(OaModule.Settle, out _);
+        OpenModule(OaModule.Settle);
+        ModuleDataChanged?.Invoke(OaModule.Settle);
+        _ = RefreshUnifiedSettlementAsync(force: true);
+    }
+
+    public void OpenPeopleOutsourceGrading()
+    {
+        RequestedPeopleTab = "outsource";
+        OpenModule(OaModule.People);
+        ModuleDataChanged?.Invoke(OaModule.People);
+    }
+
+    public void OpenDeliveryModule()
+    {
+        AssetsActiveTab = "drive";
+        AssetsDriveZone = "upload_dirs";
+        _moduleLastLoaded.TryRemove(OaModule.Delivery, out _);
+        OpenModule(OaModule.Delivery);
+        ModuleDataChanged?.Invoke(OaModule.Delivery);
+        ModuleDataChanged?.Invoke(OaModule.Assets);
+    }
+
     // ==================== 按需模块加载 ====================
 
     public Task EnsureModuleLoadedAsync(OaModule module, bool force = false)
@@ -810,17 +935,24 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         {
             OaModule.Work => Task.WhenAll(RefreshLiveDashboardAsync(), RefreshLiveFinanceAsync(), RefreshLiveTasksAsync(), RefreshLiveScmOverviewSummaryAsync()),
             OaModule.Orders => OrdersUseScmChain ? RefreshLiveScmOrdersAsync() : RefreshLiveOrdersAsync(),
-            OaModule.Recon => RefreshLiveReconAsync(),
+            OaModule.Recon => RefreshLiveReconAsync(force),
             OaModule.Goods => RefreshLiveScmAsync(reloadMeta: true),
             OaModule.Approve => RefreshLiveFinanceAsync(),
             OaModule.Tasks => RefreshLiveTasksAsync(),
-            OaModule.Assets => RefreshLiveWorkbenchAsync(),
-            OaModule.Settle => RefreshLiveSettlementAsync(),
+            OaModule.Assets => RefreshUnifiedAssetsWorkbenchAsync(force),
+            OaModule.Delivery => RefreshDeliveryWorkbenchAsync(force),
+            OaModule.Settle => RefreshUnifiedSettlementAsync(force),
             OaModule.People => force ? RefreshLivePeopleAsync() : Task.CompletedTask,
             OaModule.Dash => RefreshLiveDashboardAsync(),
             OaModule.Inbox => RefreshLiveNotificationsAsync(),
             _ => Task.CompletedTask
         };
+    }
+
+    private async Task RefreshDeliveryWorkbenchAsync(bool force)
+    {
+        await RefreshUnifiedAssetsWorkbenchAsync(force).ConfigureAwait(false);
+        _moduleLastLoaded[OaModule.Delivery] = DateTimeOffset.UtcNow;
     }
 
     public async Task RefreshActiveModuleAsync()
@@ -939,7 +1071,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         }
     }
 
-    public async Task RefreshLiveReconAsync()
+    public async Task RefreshLiveReconAsync(bool force = false)
     {
         if (!IsLiveConnected) return;
         if (Api.Transport.AuthMode != ApiAuthMode.UnifiedOaCookie)
@@ -947,19 +1079,20 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             SetModuleBanner(OaModule.Recon, new ModuleStatusBanner(ModuleAccessState.Restricted, "当前入口不支持对账台账", "请使用统一 OA 账号登录。"));
             return;
         }
-        if (_moduleLoadingFlags.AddOrUpdate(OaModule.Recon, 1, (_, cur) => cur == 1 ? 2 : 1) == 2) return;
+        if (!force && _moduleLoadingFlags.TryGetValue(OaModule.Recon, out var busy) && busy != 0) return;
+
+        var gen = Interlocked.Increment(ref _reconLoadSeq);
+        _moduleLoadingFlags[OaModule.Recon] = 1;
+        var month = ReconBusinessMonth;
+        var (from, to) = ResolveReconRange(month);
 
         try
         {
             if (_ledgerShops.Count == 0)
                 SetModuleBanner(OaModule.Recon, new ModuleStatusBanner(ModuleAccessState.Loading, "正在加载店铺对账台账..."));
 
-            var now = DateTimeOffset.Now;
-            var monthStart = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, now.Offset);
-            var from = monthStart.AddMonths(-1).ToString("yyyy-MM-dd");
-            var to = now.ToString("yyyy-MM-dd");
-
             var res = await Api.Dashboard.ListOrderLedgerAsync(from, to, SelectedShopId).ConfigureAwait(false);
+            if (gen != Volatile.Read(ref _reconLoadSeq)) return;
             var grouped = res.Rows
                 .GroupBy(r => (ShopId: JsonStr(r.ShopId), Period: r.Period ?? ""))
                 .Select(g =>
@@ -990,7 +1123,7 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                 if (SelectedReconShopId == null || !grouped.Any(x => x.ShopId == SelectedReconShopId))
                     SelectedReconShopId = grouped.FirstOrDefault()?.ShopId;
                 _moduleBanners[OaModule.Recon] = grouped.Count == 0
-                    ? new ModuleStatusBanner(ModuleAccessState.Empty, "当前范围暂无对账台账数据", "后端生成月度台账后会在此展示店铺资金流向。")
+                    ? new ModuleStatusBanner(ModuleAccessState.Empty, $"{month} 暂无对账台账数据", $"查询区间 {from} ~ {to}。后端生成该月台账后会在此展示店铺资金流向。")
                     : new ModuleStatusBanner(ModuleAccessState.Ready, "");
                 ModuleDataChanged?.Invoke(OaModule.Recon);
             });
@@ -1007,8 +1140,83 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         }
         finally
         {
-            _moduleLoadingFlags[OaModule.Recon] = 0;
+            if (gen == Volatile.Read(ref _reconLoadSeq))
+                _moduleLoadingFlags[OaModule.Recon] = 0;
         }
+    }
+
+    private static (string From, string To) ResolveReconRange(string businessMonth)
+    {
+        var now = DateTimeOffset.Now;
+        var monthStart = DateTime.TryParseExact(
+            (businessMonth ?? "").Trim(),
+            "yyyy-MM",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var parsed)
+            ? parsed
+            : new DateTime(now.Year, now.Month, 1);
+        var from = monthStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var isCurrent = monthStart.Year == now.Year && monthStart.Month == now.Month;
+        var to = isCurrent
+            ? now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : new DateTime(monthStart.Year, monthStart.Month, DateTime.DaysInMonth(monthStart.Year, monthStart.Month))
+                .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return (from, to);
+    }
+
+    private static string? NormalizeYearMonth(string? month)
+    {
+        var text = (month ?? "").Trim();
+        if (text.Length < 7) return null;
+        var head = text[..7];
+        return DateTime.TryParseExact(head, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+            ? head
+            : null;
+    }
+
+    private AppGrantEvaluation ResolveEffectiveGrants()
+        => AppGrantEvaluator.Evaluate(LiveSession?.OaActor, MergeFrontendAccess(LiveSession), LiveSession?.WorkbenchBootstrap);
+
+    private static FrontendAccessDto? MergeFrontendAccess(SessionBootstrapSnapshot? session)
+    {
+        if (session == null) return null;
+        var access = session.User.FrontendAccess;
+        var userRoles = session.User.Roles;
+        if (userRoles == null || userRoles.Count == 0) return access;
+
+        var roles = new List<string>();
+        if (access?.Roles != null) roles.AddRange(access.Roles);
+        roles.AddRange(userRoles);
+        return new FrontendAccessDto
+        {
+            IsSuperAdmin = access?.IsSuperAdmin ?? false,
+            IsDepartmentAdmin = access?.IsDepartmentAdmin ?? false,
+            Department = access?.Department,
+            Team = access?.Team,
+            Roles = roles,
+            Scopes = access?.Scopes?.ToList() ?? [],
+            Menus = access?.Menus?.ToList() ?? [],
+            Pages = access?.Pages?.ToList() ?? [],
+            Actions = access?.Actions?.ToList() ?? [],
+            Modules = access?.Modules?.ToList() ?? []
+        };
+    }
+
+    private bool HasRawAction(string key)
+    {
+        var actor = LiveSession?.OaActor;
+        if (actor?.Actions != null)
+        {
+            foreach (var pair in actor.Actions)
+            {
+                if (pair.Value && string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        var actions = LiveSession?.User?.FrontendAccess?.Actions;
+        return actions != null && actions.Any(item => string.Equals(item, key, StringComparison.OrdinalIgnoreCase));
     }
 
     public async Task RefreshLiveGoodsAsync()
@@ -1345,6 +1553,18 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
             {
                 try
                 {
+                    var diskCacheKey = previewAssetId is > 0 ? $"task_asset:{previewAssetId.Value}" : null;
+                    if (diskCacheKey != null && LocalMediaCache.TryGetThumb(diskCacheKey, out var diskBytes) && diskBytes is { Length: > 0 })
+                    {
+                        RunOnUi(() =>
+                        {
+                            CacheTaskPreviewBytes(task.Id, diskBytes);
+                            LoadingPreviewTaskIds.Remove(task.Id);
+                            TaskDetailUpdated?.Invoke(task.Id);
+                        });
+                        return;
+                    }
+
                     string? previewUrl = directPreviewUrl;
                     if (previewAssetId is > 0)
                     {
@@ -1361,9 +1581,10 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                         var bytes = await Api.Transfer.DownloadPreviewImageBytesAsync(previewUrl!, ct: ct).ConfigureAwait(false);
                         if (bytes.Length > 0 && !ct.IsCancellationRequested)
                         {
+                            if (diskCacheKey != null) LocalMediaCache.PutThumb(diskCacheKey, bytes);
                             RunOnUi(() =>
                             {
-                                TaskPreviewBytesByTaskId[task.Id] = bytes;
+                                CacheTaskPreviewBytes(task.Id, bytes);
                                 LoadingPreviewTaskIds.Remove(task.Id);
                                 TaskDetailUpdated?.Invoke(task.Id);
                             });
@@ -1389,14 +1610,51 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>点击任务资源文件行时：若为图片则加载预览图并切换显示；否则获取签名下载地址用系统默认程序打开。</summary>
+    public event Action<Views.NativeMediaPreviewRequest>? NativePreviewRequested;
+
+    public void RequestNativePreview(Views.NativeMediaPreviewRequest request)
+        => RunOnUi(() => NativePreviewRequested?.Invoke(request));
+
+    /// <summary>点击任务资源文件行时：若为图片则加载预览图并切换显示；否则通过客户端登录态换取签名直链并在内置原生多媒体预览器中打开（绝不向外部浏览器暴露需鉴权的 API 路径）。</summary>
     public async Task OpenTaskFileAsync(DesignTask task, TaskFileEntry file)
     {
         if (!IsLiveConnected) return;
         try
         {
-            string? url = !string.IsNullOrWhiteSpace(file.PreviewUrl) ? file.PreviewUrl : file.DownloadUrl;
             var isImage = IsPreviewableImageExt(file.Ext);
+            var diskKey = file.TaskAssetId is > 0 ? $"task_asset:{file.TaskAssetId.Value}" : null;
+
+            if (isImage && diskKey != null && LocalMediaCache.TryGetThumb(diskKey, out var cachedImgBytes) && cachedImgBytes is { Length: > 0 })
+            {
+                RunOnUi(() =>
+                {
+                    CacheTaskPreviewBytes(task.Id, cachedImgBytes);
+                    TaskDetailUpdated?.Invoke(task.Id);
+                    ShowToast($"已切换预览：{file.Name}", "img");
+                });
+                return;
+            }
+
+            string? signedPreviewUrl = null;
+            string? signedDownloadUrl = null;
+            long resolvedSize = 0;
+
+            var previewCacheKey = file.TaskAssetId is > 0 ? $"task_asset_full:{file.TaskAssetId.Value}" : null;
+            var hasDiskFullPreview = !isImage && previewCacheKey != null && LocalMediaCache.TryGetPreviewFilePath(previewCacheKey, out _);
+
+            if (file.TaskAssetId is > 0 && !hasDiskFullPreview)
+            {
+                try
+                {
+                    var prevInfo = await Api.Resources.GetTaskAssetPreviewAsync(file.TaskAssetId.Value, "preview").ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(prevInfo?.DownloadUrl))
+                    {
+                        signedPreviewUrl = prevInfo!.DownloadUrl;
+                        resolvedSize = prevInfo.FileSize;
+                    }
+                }
+                catch { }
+            }
 
             if (isImage)
             {
@@ -1408,23 +1666,18 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
 
                 try
                 {
-                    if (file.TaskAssetId is > 0)
+                    var imgUrl = !string.IsNullOrWhiteSpace(signedPreviewUrl)
+                        ? signedPreviewUrl
+                        : (!string.IsNullOrWhiteSpace(file.PreviewUrl) ? file.PreviewUrl : file.DownloadUrl);
+                    if (!string.IsNullOrWhiteSpace(imgUrl))
                     {
-                        try
-                        {
-                            var info = await Api.Resources.GetTaskAssetPreviewAsync(file.TaskAssetId.Value, "preview").ConfigureAwait(false);
-                            if (!string.IsNullOrWhiteSpace(info?.DownloadUrl)) url = info!.DownloadUrl;
-                        }
-                        catch { }
-                    }
-                    if (!string.IsNullOrWhiteSpace(url))
-                    {
-                        var bytes = await Api.Transfer.DownloadPreviewImageBytesAsync(url!).ConfigureAwait(false);
+                        var bytes = await Api.Transfer.DownloadPreviewImageBytesAsync(imgUrl!).ConfigureAwait(false);
                         if (bytes.Length > 0)
                         {
+                            if (diskKey != null) LocalMediaCache.PutThumb(diskKey, bytes);
                             RunOnUi(() =>
                             {
-                                TaskPreviewBytesByTaskId[task.Id] = bytes;
+                                CacheTaskPreviewBytes(task.Id, bytes);
                                 LoadingPreviewTaskIds.Remove(task.Id);
                                 TaskDetailUpdated?.Invoke(task.Id);
                                 ShowToast($"已切换预览：{file.Name}", "img");
@@ -1445,21 +1698,50 @@ public sealed partial class WorkspaceStore : ObservableObject, IDisposable
                 return;
             }
 
-            if (file.TaskAssetId is > 0 && string.IsNullOrWhiteSpace(url))
+            // PSD / PSB / TIF / PDF / 音视频 / 其它源文件：使用客户端原生预览器（命中本机磁盘缓存时 0 服务端请求）
+            var extLower = (file.Ext ?? "").Trim().ToLowerInvariant();
+            var isStreamOrPdf = extLower is "mp4" or "mov" or "mkv" or "avi" or "webm" or "wmv" or "m4v"
+                or "mp3" or "wav" or "m4a" or "flac" or "ogg" or "aac" or "pdf";
+
+            if (file.TaskAssetId is > 0 && !hasDiskFullPreview && (isStreamOrPdf || string.IsNullOrWhiteSpace(signedPreviewUrl)))
             {
-                var info = await Api.Resources.GetTaskAssetPreviewAsync(file.TaskAssetId.Value, "download").ConfigureAwait(false);
-                url = info?.DownloadUrl;
+                try
+                {
+                    var dlInfo = await Api.Resources.GetTaskAssetDownloadAsync(file.TaskAssetId.Value).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(dlInfo?.DownloadUrl))
+                    {
+                        signedDownloadUrl = dlInfo!.DownloadUrl;
+                        if (dlInfo.FileSize > 0) resolvedSize = dlInfo.FileSize;
+                    }
+                }
+                catch { }
             }
-            if (!string.IsNullOrWhiteSpace(url))
-            {
-                var fullUri = Uri.TryCreate(url, UriKind.Absolute, out var abs) ? abs : new Uri(Api.Transport.BaseAddress, url);
-                _ = Windows.System.Launcher.LaunchUriAsync(fullUri);
-                ShowToast($"正在打开 {file.Name}", "folder");
-            }
-            else
-            {
-                ShowToast("当前文件暂无可用下载链接", "warn");
-            }
+
+            // 如果既没有 TaskAssetId 也没换到外链，保留后端提供的相对 URL 作为带认证流式访问源（绝不抛给外部浏览器！）
+            if (string.IsNullOrWhiteSpace(signedPreviewUrl) && !string.IsNullOrWhiteSpace(file.PreviewUrl) && !file.PreviewUrl.Contains("/preview", StringComparison.OrdinalIgnoreCase))
+                signedPreviewUrl = file.PreviewUrl;
+            if (string.IsNullOrWhiteSpace(signedDownloadUrl) && !string.IsNullOrWhiteSpace(file.DownloadUrl) && !file.DownloadUrl.Contains("/download", StringComparison.OrdinalIgnoreCase))
+                signedDownloadUrl = file.DownloadUrl;
+
+            var capturedAssetId = file.TaskAssetId;
+            var fallbackName = file.Name;
+            var req = new Views.NativeMediaPreviewRequest(
+                Title: file.Name,
+                FileName: file.Name,
+                PreviewUrl: signedPreviewUrl,
+                DownloadUrl: signedDownloadUrl,
+                FileSize: resolvedSize,
+                DeliveryChannel: "设计任务",
+                ResolveDownloadAsync: capturedAssetId is > 0
+                    ? async () =>
+                    {
+                        var dl = await Api.Resources.GetTaskAssetDownloadAsync(capturedAssetId.Value).ConfigureAwait(false);
+                        return (dl?.DownloadUrl, string.IsNullOrWhiteSpace(dl?.Filename) ? fallbackName : dl!.Filename, dl?.FileSize ?? 0);
+                    }
+                    : null,
+                CacheKey: previewCacheKey);
+
+            RequestNativePreview(req);
         }
         catch (Exception ex)
         {
