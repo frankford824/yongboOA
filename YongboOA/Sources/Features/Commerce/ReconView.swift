@@ -124,14 +124,14 @@ public struct ReconView: View {
             } label: {
                 Label("导出 XLSX", systemImage: "tablecells.badge.ellipsis")
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
 
             Button {
                 exportCsv()
             } label: {
                 Label("CSV", systemImage: "square.and.arrow.up")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 14)

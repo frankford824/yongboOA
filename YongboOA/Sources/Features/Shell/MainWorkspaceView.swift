@@ -15,20 +15,28 @@ public struct MainWorkspaceView: View {
     private var p: ThemePalette { settings.currentPalette }
 
     public var body: some View {
-        NavigationSplitView {
+        HStack(spacing: 0) {
             sidebarContent
-                .navigationSplitViewColumnWidth(min: 208, ideal: settings.sidebarWidth, max: 270)
-        } detail: {
+                .frame(width: min(max(settings.sidebarWidth, 208), 260))
+                .frame(maxHeight: .infinity)
+
+            Rectangle()
+                .fill(p.lineColor)
+                .frame(width: 1)
+
             VStack(spacing: 0) {
                 tabStripBar
-                Divider().overlay(p.lineColor)
+                Rectangle().fill(p.lineColor).frame(height: 1)
                 detailContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider().overlay(p.lineColor)
+                Rectangle().fill(p.lineColor).frame(height: 1)
                 bottomStatusBar
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(p.bgColor)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(p.bgColor)
         .navigationTitle(OaModuleCatalog.descriptor(for: coordinator.activeModule).title)
         .toolbar {
             ToolbarItem(placement: .principal) {

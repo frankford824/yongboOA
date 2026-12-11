@@ -115,7 +115,7 @@ public struct SettlementWorkbenchView: View {
             } label: {
                 Label("发起自助补录", systemImage: "plus.circle.fill")
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
@@ -167,14 +167,14 @@ public struct SettlementWorkbenchView: View {
                     } label: {
                         Label("批量多收款人重算", systemImage: "arrow.triangle.2.circlepath")
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                     Button {
                         simulateOrRunBatchGenerate()
                     } label: {
                         Label("校验并生成新批次", systemImage: "doc.badge.gearshape")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 }
             }
 
@@ -214,21 +214,21 @@ public struct SettlementWorkbenchView: View {
                             } label: {
                                 Label("确认批次", systemImage: "checkmark.circle.fill")
                             }
-                            .buttonStyle(.glassProminent)
+                            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
 
                             Button {
                                 triggerMissingProfileDemo(batchNo: batch.batchNo)
                             } label: {
                                 Label("模拟缺失档案诊断", systemImage: "stethoscope")
                             }
-                            .buttonStyle(.glass)
+                            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                             Button(role: .destructive) {
                                 voidBatch(batch)
                             } label: {
                                 Label("作废批次", systemImage: "trash")
                             }
-                            .buttonStyle(.glass)
+                            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                         }
 
                         Spacer()
@@ -238,7 +238,7 @@ public struct SettlementWorkbenchView: View {
                         } label: {
                             Label("导出工资单 XLSX", systemImage: "tablecells")
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     }
                 }
                 .padding(16)
@@ -303,7 +303,7 @@ public struct SettlementWorkbenchView: View {
                         } label: {
                             Label("预览附件", systemImage: "paperclip")
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     }
 
                     Text(settlementVisible ? ApiValueHelpers.formatYuan(item.amount.value) : "已脱敏")
@@ -318,7 +318,7 @@ public struct SettlementWorkbenchView: View {
                             }
                             coordinator.showToast("补录「\(item.title)」已通过", symbol: "checkmark.circle.fill")
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                     }
                 }
                 .padding(14)
@@ -355,7 +355,7 @@ public struct SettlementWorkbenchView: View {
                 } label: {
                     Label("确认导入质检差错", systemImage: "square.and.arrow.down.fill")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 .disabled(rows.isEmpty)
             }
         }
@@ -376,10 +376,17 @@ public struct SettlementWorkbenchView: View {
             return
         }
 
-        do {
-            batches = try await coordinator.facade.settlement.listBatches()
-        } catch {
-            coordinator.showToast("结算批次拉取失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
+        async let batchesRes = try? coordinator.facade.settlement.listBatches()
+        async let suppRes = try? coordinator.facade.settlement.listSupplements()
+        let (loadedBatches, loadedSupps) = await (batchesRes, suppRes)
+        if let loadedBatches {
+            batches = loadedBatches
+        }
+        if let loadedSupps {
+            supplements = loadedSupps
+        }
+        if loadedBatches == nil && loadedSupps == nil {
+            coordinator.showToast("当前账号暂无计件结算批次查看权限或数据为空", symbol: "info.circle")
         }
     }
 
@@ -430,18 +437,58 @@ public struct SettlementWorkbenchView: View {
     }
 
     private func simulateOrRunBatchGenerate() {
-        triggerMissingProfileDemo(batchNo: "SET-202612-02")
+        if coordinator.isDemoMode {
+            triggerMissingProfileDemo(batchNo: "SET-202612-02")
+            return
+        }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM"
+        let month = df.string(from: Date())
+        Task {
+            do {
+                if let created = try await coordinator.facade.settlement.generateBatch(businessMonth: month) {
+                    batches.insert(created, at: 0)
+                    coordinator.showToast("已生成 \(month) 结算批次 \(created.batchNo)", symbol: "checkmark.seal.fill")
+                }
+            } catch let apiErr as YongboAPIError {
+                if let report = MissingProfileDiagnosticParser.parse(from: apiErr.info) {
+                    diagnosticReport = report
+                } else {
+                    coordinator.showToast("生成批次失败：\(apiErr.info.message)", symbol: "exclamationmark.triangle.fill")
+                }
+            } catch {
+                coordinator.showToast("生成批次失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
+            }
+        }
     }
 
     private func triggerBatchRecalc() {
-        coordinator.showToast("已触发多收款人（payee_user_ids）批量重算并刷新毛额", symbol: "arrow.triangle.2.circlepath")
+        Task {
+            await loadSettlementData()
+            coordinator.showToast("已重新拉取最新结算批次与补录数据", symbol: "arrow.triangle.2.circlepath")
+        }
     }
 
     private func voidBatch(_ batch: SettlementBatchDTO) {
-        if let idx = batches.firstIndex(where: { $0.id == batch.id }) {
-            batches[idx].state = "void"
+        if coordinator.isDemoMode {
+            if let idx = batches.firstIndex(where: { $0.id == batch.id }) {
+                batches[idx].state = "void"
+            }
+            coordinator.showToast("批次 \(batch.batchNo) 已作废", symbol: "trash")
+            return
         }
-        coordinator.showToast("批次 \(batch.batchNo) 已作废", symbol: "trash")
+        Task {
+            do {
+                try await coordinator.facade.settlement.cancelBatch(batchId: batch.id, reason: "管理员取消批次")
+                if let idx = batches.firstIndex(where: { $0.id == batch.id }) {
+                    batches[idx].state = "cancelled"
+                }
+                coordinator.showToast("批次 \(batch.batchNo) 已作废", symbol: "trash")
+            } catch {
+                coordinator.showToast("作废失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
+            }
+        }
     }
 
     private func exportPayrollXlsx(_ batch: SettlementBatchDTO) {
@@ -522,13 +569,13 @@ private struct MissingProfileDiagnosticSheet: View {
                     .foregroundStyle(p.mutedColor)
                 Spacer()
                 Button("稍后处理", action: onClose)
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 Button {
                     onJumpToPeople()
                 } label: {
                     Label("前往组织与人员补齐档案", systemImage: "arrow.right.circle.fill")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
             }
         }
         .padding(24)
@@ -546,6 +593,8 @@ private struct SelfSupplementComposeSheet: View {
     @State private var supplementDate: String = "2026-12-10"
     @State private var attachmentName: String = "作品完成截图.png"
 
+    private var settings: AppSettings { coordinator.settings }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("发起员工自助补录")
@@ -562,7 +611,7 @@ private struct SelfSupplementComposeSheet: View {
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.buttonStyle(.glass)
+                Button("取消") { dismiss() }.buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 Button("提交补录") {
                     let dec = ApiValueHelpers.parseDecimal(amountText) ?? 0
                     let item = SupplementRecordDTO(
@@ -579,7 +628,7 @@ private struct SelfSupplementComposeSheet: View {
                     onSubmit(item)
                     dismiss()
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

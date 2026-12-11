@@ -132,7 +132,7 @@ public struct TaskCenterView: View {
             } label: {
                 Label(isLoadingList ? "同步中…" : "刷新", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             .disabled(isLoadingList)
         }
         .padding(.horizontal, 22)
@@ -293,7 +293,7 @@ public struct TaskCenterView: View {
                                 } label: {
                                     Label("高清原图预览", systemImage: "eye.fill")
                                 }
-                                .buttonStyle(.glassProminent)
+                                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                             }
                         }
 
@@ -458,13 +458,13 @@ public struct TaskCenterView: View {
                             Button("画板查看") {
                                 Task { await loadPreviewImage(for: file, taskId: task.id) }
                             }
-                            .buttonStyle(.glass)
+                            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                         }
 
                         Button("原生预览") {
                             Task { await openNativePreview(for: file, task: task) }
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     }
                     .padding(10)
                     .background(isSelected ? p.accentSoftColor.opacity(0.6) : p.feedColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -491,7 +491,7 @@ public struct TaskCenterView: View {
                 } label: {
                     Label(isSubmittingDecision ? "提交中…" : "退回修改", systemImage: "arrow.uturn.backward")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 .disabled(isSubmittingDecision || reviewNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Spacer()

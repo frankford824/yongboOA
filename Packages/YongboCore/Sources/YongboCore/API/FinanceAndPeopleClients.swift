@@ -958,7 +958,8 @@ public struct OaPersonRecordDTO: Identifiable, Equatable, Sendable, Codable {
 }
 
 public struct OnboardingApplicationDTO: Identifiable, Equatable, Sendable, Codable {
-    public var id: Int64
+    public var id: String
+    public var caseNo: String
     public var candidateName: String
     public var department: String
     public var position: String
@@ -967,20 +968,69 @@ public struct OnboardingApplicationDTO: Identifiable, Equatable, Sendable, Codab
     public var presetCode: String
 
     enum CodingKeys: String, CodingKey {
-        case id, department, position, state
+        case id, department, position, state, status
+        case caseNo = "case_no"
         case candidateName = "candidate_name"
+        case departmentName = "department_name"
+        case jobTitle = "job_title"
         case plannedJoinDate = "planned_join_date"
         case presetCode = "preset_code"
     }
 
-    public init(id: Int64 = 0, candidateName: String = "", department: String = "", position: String = "", plannedJoinDate: String = "", state: String = "待审批", presetCode: String = "") {
+    public init(id: String = "", caseNo: String = "", candidateName: String = "", department: String = "", position: String = "", plannedJoinDate: String = "", state: String = "审批中", presetCode: String = "") {
         self.id = id
+        self.caseNo = caseNo
         self.candidateName = candidateName
         self.department = department
         self.position = position
         self.plannedJoinDate = plannedJoinDate
         self.state = state
         self.presetCode = presetCode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(JSONValue.self, forKey: .id))?.stringValue ?? UUID().uuidString
+        caseNo = (try? c.decode(String.self, forKey: .caseNo)) ?? id
+        candidateName = (try? c.decode(String.self, forKey: .candidateName)) ?? "候选人"
+        let dept1 = (try? c.decode(String.self, forKey: .departmentName)) ?? ""
+        let dept2 = (try? c.decode(String.self, forKey: .department)) ?? ""
+        department = !dept1.isEmpty ? dept1 : dept2
+        let job1 = (try? c.decode(String.self, forKey: .jobTitle)) ?? ""
+        let job2 = (try? c.decode(String.self, forKey: .position)) ?? ""
+        position = !job1.isEmpty ? job1 : job2
+        plannedJoinDate = (try? c.decode(String.self, forKey: .plannedJoinDate)) ?? ""
+        let st1 = (try? c.decode(String.self, forKey: .status)) ?? ""
+        let st2 = (try? c.decode(String.self, forKey: .state)) ?? ""
+        let rawSt = !st1.isEmpty ? st1 : st2
+        state = Self.mapStatus(rawSt)
+        presetCode = (try? c.decode(String.self, forKey: .presetCode)) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(caseNo, forKey: .caseNo)
+        try c.encode(candidateName, forKey: .candidateName)
+        try c.encode(department, forKey: .departmentName)
+        try c.encode(position, forKey: .jobTitle)
+        try c.encode(plannedJoinDate, forKey: .plannedJoinDate)
+        try c.encode(state, forKey: .status)
+        try c.encode(presetCode, forKey: .presetCode)
+    }
+
+    private static func mapStatus(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "draft": "草稿"
+        case "pending_approval", "pending": "审批中"
+        case "pre_onboarding": "待报到"
+        case "provisioning": "办理中"
+        case "completed": "已入职"
+        case "rejected": "已拒绝"
+        case "cancelled": "已取消"
+        case "": "审批中"
+        default: raw
+        }
     }
 }
 
@@ -1004,12 +1054,17 @@ public struct PeopleClient: Sendable {
         return resp.data?.items ?? []
     }
 
-    public func listOnboardingApplications() async throws -> [OnboardingApplicationDTO] {
+    /// 1:1 对齐 Windows OnboardingClient.ListCasesAsync (`/oa-api/onboarding/cases`)
+    public func listOnboardingApplications(page: Int = 1, size: Int = 30) async throws -> [OnboardingApplicationDTO] {
         struct Page: Decodable, Sendable { let items: [OnboardingApplicationDTO]? }
+        let path = YongboHTTPTransport.buildQuery("/oa-api/onboarding/cases", parameters: [
+            ("page", String(page)),
+            ("size", String(size))
+        ])
         let resp: ApiDataEnvelope<Page> = try await transport.sendJSON(
             method: "GET",
-            pathAndQuery: "/oa-api/onboarding/applications",
-            pathTemplate: "/oa-api/onboarding/applications"
+            pathAndQuery: path,
+            pathTemplate: "/oa-api/onboarding/cases"
         )
         return resp.data?.items ?? []
     }

@@ -880,6 +880,11 @@ public enum ScmSection: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    /// 顶栏可独立浏览的供应链视图（BOM / 组合装 / 进出仓明细需绑定具体 SKU 或 PO，改在右侧检查器内自动联动拉取）。
+    public static let topLevelTabs: [ScmSection] = [
+        .skus, .listingLinks, .shopSkus, .purchaseOrderList, .purchaseOrders, .suppliers, .bottlenecks, .allocations, .shopOrders
+    ]
+
     public var title: String {
         switch self {
         case .skus: "SKU 总览"
@@ -1202,9 +1207,61 @@ public struct ScmClient: Sendable {
 
     public func listGenericSection(_ section: ScmSection, query: String? = nil, shopId: String? = nil, sku: String? = nil) async throws -> [ScmGenericRowDTO] {
         let endpoint = "/oa-api/scm/\(section.rawValue)"
-        let path = YongboHTTPTransport.buildQuery(endpoint, parameters: [
-            ("q", query), ("shop_id", shopId), ("sku", sku)
-        ])
+
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let today = Date()
+        let toStr = df.string(from: today)
+        let daysBack: Int = switch section {
+        case .allocations: 14
+        case .purchaseOrderList: 7
+        case .shopOrders: 3
+        default: 0
+        }
+        let fromStr: String? = daysBack > 0
+            ? df.string(from: Calendar.current.date(byAdding: .day, value: -daysBack, to: today) ?? today)
+            : nil
+
+        var params: [(String, String?)] = [("limit", "50")]
+        switch section {
+        case .allocations:
+            params.append(("from", fromStr))
+            params.append(("to", toStr))
+        case .purchaseOrderList:
+            params.append(("from", fromStr))
+            params.append(("to", toStr))
+            params.append(("q", query))
+        case .shopOrders:
+            params.append(("from", fromStr))
+            params.append(("to", toStr))
+            params.append(("shop_id", shopId))
+            params.append(("q", query))
+        case .suppliers:
+            params.append(("only_active", "1"))
+            params.append(("q", query))
+        case .shopSkus, .listingLinks:
+            params.append(("shop_id", shopId))
+            params.append(("q", query))
+        case .purchaseOrders:
+            params.append(("sku", sku ?? query))
+        case .bottlenecks:
+            break
+        case .bom, .combinations:
+            let effectiveSku = sku ?? query
+            guard let effectiveSku, !effectiveSku.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return []
+            }
+            params = [("sku", effectiveSku)]
+        case .purchaseInouts:
+            let po = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !po.isEmpty else { return [] }
+            params = [("po_id", po), ("limit", "50")]
+        case .skus:
+            params.append(("q", query))
+        }
+
+        let path = YongboHTTPTransport.buildQuery(endpoint, parameters: params)
         let raw = try await transport.sendRawJSON(method: "GET", pathAndQuery: path, pathTemplate: endpoint)
         guard let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
               let dataObj = root["data"] as? [String: Any],
@@ -1218,10 +1275,10 @@ public struct ScmClient: Sendable {
                 if v is NSNull { continue }
                 stringMap[k] = "\(v)"
             }
-            let primary = stringMap["sku_id"] ?? stringMap["atom_sku_id"] ?? stringMap["sku"] ?? stringMap["po_id"] ?? stringMap["po_no"] ?? stringMap["supplier_name"] ?? stringMap["online_order_no"] ?? stringMap["shop_item_id"] ?? "记录 #\(idx + 1)"
-            let secondary = stringMap["sku_name"] ?? stringMap["name"] ?? stringMap["product_name"] ?? stringMap["warehouse_name"] ?? stringMap["shop_name"] ?? stringMap["effective_supplier_name"] ?? stringMap["group_name"] ?? ""
-            let metricLeft = stringMap["domestic_net_qty"] ?? stringMap["main_qty"] ?? stringMap["available_qty"] ?? stringMap["qty_30d"] ?? stringMap["open_po_qty"] ?? stringMap["qty"] ?? stringMap["quantity"] ?? ""
-            let metricRight = stringMap["real_gmv_30d"] ?? stringMap["gmv_30d"] ?? stringMap["open_po_amount"] ?? stringMap["amount"] ?? stringMap["last_purchase_price"] ?? stringMap["payable_amount"] ?? ""
+            let primary = stringMap["sku_id"] ?? stringMap["atom_sku_id"] ?? stringMap["sku"] ?? stringMap["po_id"] ?? stringMap["po_no"] ?? stringMap["supplier_name"] ?? stringMap["online_order_no"] ?? stringMap["shop_item_id"] ?? stringMap["i_id"] ?? "记录 #\(idx + 1)"
+            let secondary = stringMap["sku_name"] ?? stringMap["name"] ?? stringMap["product_name"] ?? stringMap["warehouse_name"] ?? stringMap["shop_name"] ?? stringMap["effective_supplier_name"] ?? stringMap["group_name"] ?? stringMap["seller_name"] ?? ""
+            let metricLeft = stringMap["domestic_net_qty"] ?? stringMap["main_qty"] ?? stringMap["available_qty"] ?? stringMap["qty_30d"] ?? stringMap["open_po_qty"] ?? stringMap["qty"] ?? stringMap["quantity"] ?? stringMap["purchased_skus_365d"] ?? ""
+            let metricRight = stringMap["real_gmv_30d"] ?? stringMap["gmv_30d"] ?? stringMap["open_po_amount"] ?? stringMap["purchase_amount_90d"] ?? stringMap["amount"] ?? stringMap["last_purchase_price"] ?? stringMap["payable_amount"] ?? ""
             let status = stringMap["action_tag"] ?? stringMap["status"] ?? stringMap["risk_level"] ?? stringMap["state"] ?? "正常"
             return ScmGenericRowDTO(
                 id: "\(section.rawValue)-\(idx)-\(primary)",
@@ -1230,6 +1287,41 @@ public struct ScmClient: Sendable {
                 metricLeft: metricLeft,
                 metricRight: metricRight,
                 status: status,
+                rawFields: stringMap
+            )
+        }
+    }
+
+    /// 1:1 对齐 Windows `GetSkuDetailBundleAsync`：仅在选中具体 SKU 后并行拉取 11 仓、在途 PO、材料包 BOM、组合装。
+    public func getSkuInspectorDetails(sku: String) async -> (warehouses: [ScmGenericRowDTO], bom: [ScmGenericRowDTO], combinations: [ScmGenericRowDTO], openPOs: [ScmGenericRowDTO]) {
+        let trimmed = sku.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ([], [], [], []) }
+
+        async let wh: [ScmGenericRowDTO] = (try? fetchRawScmRows("/oa-api/scm/warehouses", params: [("sku", trimmed)])) ?? []
+        async let bom: [ScmGenericRowDTO] = (try? listGenericSection(.bom, sku: trimmed)) ?? []
+        async let combo: [ScmGenericRowDTO] = (try? listGenericSection(.combinations, sku: trimmed)) ?? []
+        async let pos: [ScmGenericRowDTO] = (try? listGenericSection(.purchaseOrders, sku: trimmed)) ?? []
+        return await (wh, bom, combo, pos)
+    }
+
+    private func fetchRawScmRows(_ endpoint: String, params: [(String, String?)]) async throws -> [ScmGenericRowDTO] {
+        let path = YongboHTTPTransport.buildQuery(endpoint, parameters: params)
+        let raw = try await transport.sendRawJSON(method: "GET", pathAndQuery: path, pathTemplate: endpoint)
+        guard let root = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let dataObj = root["data"] as? [String: Any],
+              let rows = (dataObj["rows"] as? [[String: Any]]) ?? (dataObj["items"] as? [[String: Any]]) else {
+            return []
+        }
+        return rows.enumerated().map { idx, row in
+            var stringMap: [String: String] = [:]
+            for (k, v) in row { if !(v is NSNull) { stringMap[k] = "\(v)" } }
+            return ScmGenericRowDTO(
+                id: "\(endpoint)-\(idx)",
+                primary: stringMap["warehouse_name"] ?? stringMap["wh_name"] ?? stringMap["sku_id"] ?? "仓库 #\(idx + 1)",
+                secondary: stringMap["sku_name"] ?? "",
+                metricLeft: stringMap["qty"] ?? stringMap["available_qty"] ?? stringMap["orderable"] ?? "",
+                metricRight: stringMap["order_lock"] ?? "",
+                status: stringMap["status"] ?? "在库",
                 rawFields: stringMap
             )
         }

@@ -50,7 +50,7 @@ public struct AppGrantEditorView: View {
                         apps = originalApps
                         visibility = originalVisibility
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 }
 
                 Button {
@@ -58,7 +58,7 @@ public struct AppGrantEditorView: View {
                 } label: {
                     Label(isSaving ? "保存中…" : "保存授权", systemImage: "checkmark.shield.fill")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 .disabled(isSaving || !isDirty)
             }
 

@@ -12,6 +12,11 @@ public struct SupplyChainView: View {
     @State private var genericRows: [ScmGenericRowDTO] = []
     @State private var selectedSku: ScmSku360RowDTO?
     @State private var selectedGeneric: ScmGenericRowDTO?
+    @State private var skuWarehouses: [ScmGenericRowDTO] = []
+    @State private var skuBom: [ScmGenericRowDTO] = []
+    @State private var skuCombos: [ScmGenericRowDTO] = []
+    @State private var skuOpenPOs: [ScmGenericRowDTO] = []
+    @State private var isLoadingSkuDetail = false
 
     private var settings: AppSettings { coordinator.settings }
     private var p: ThemePalette { settings.currentPalette }
@@ -50,6 +55,22 @@ public struct SupplyChainView: View {
         .task(id: "\(activeSection.rawValue)-\(coordinator.selectedShopId ?? "all")-\(coordinator.isDemoMode)") {
             await loadSection()
         }
+        .task(id: "\(selectedSku?.sku ?? "")-\(coordinator.isDemoMode)") {
+            guard !coordinator.isDemoMode, let sku = selectedSku?.sku, !sku.isEmpty else {
+                skuWarehouses = []
+                skuBom = []
+                skuCombos = []
+                skuOpenPOs = []
+                return
+            }
+            isLoadingSkuDetail = true
+            let bundle = await coordinator.facade.scm.getSkuInspectorDetails(sku: sku)
+            skuWarehouses = bundle.warehouses
+            skuBom = bundle.bom
+            skuCombos = bundle.combinations
+            skuOpenPOs = bundle.openPOs
+            isLoadingSkuDetail = false
+        }
     }
 
     private var headerBar: some View {
@@ -78,7 +99,7 @@ public struct SupplyChainView: View {
             } label: {
                 Label(isLoading ? "同步中…" : "查询", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
             .disabled(isLoading)
         }
         .padding(.horizontal, 22)
@@ -89,7 +110,7 @@ public struct SupplyChainView: View {
     private var sectionRibbon: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(ScmSection.allCases) { section in
+                ForEach(ScmSection.topLevelTabs) { section in
                     let selected = activeSection == section
                     Button {
                         withAnimation(.snappy(duration: 0.18)) {
@@ -326,16 +347,34 @@ public struct SupplyChainView: View {
                     .padding(14)
                     .background(p.feedColor, in: RoundedRectangle(cornerRadius: 12))
 
-                    if sku.availableQty < sku.safetyStock {
+                    if sku.isUrgentRisk {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(p.badColor)
-                            Text("当前可用库存低于安全库存线（差额 \(sku.safetyStock - sku.availableQty)），建议尽快发起补货采购单。")
+                            Text("当前 SKU 处于「\(sku.actionTagLabel)」状态，建议优先核对在途采购或跨仓调拨。")
                                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
                                 .foregroundStyle(p.badColor)
                         }
                         .padding(12)
                         .background(p.badBgColor, in: RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    if isLoadingSkuDetail {
+                        ProgressView("正在加载分仓、BOM 与在途 PO…")
+                            .controlSize(.small)
+                    } else {
+                        if !skuWarehouses.isEmpty {
+                            inspectorSubList("多仓库存分布（\(skuWarehouses.count)）", rows: skuWarehouses)
+                        }
+                        if !skuOpenPOs.isEmpty {
+                            inspectorSubList("在途采购单（\(skuOpenPOs.count)）", rows: skuOpenPOs)
+                        }
+                        if !skuBom.isEmpty {
+                            inspectorSubList("材料包 BOM（\(skuBom.count)）", rows: skuBom)
+                        }
+                        if !skuCombos.isEmpty {
+                            inspectorSubList("关联组合装（\(skuCombos.count)）", rows: skuCombos)
+                        }
                     }
                 } else if let generic = selectedGeneric {
                     Text(generic.primary)
@@ -364,6 +403,30 @@ public struct SupplyChainView: View {
             .padding(18)
         }
         .background(p.cardColor)
+    }
+
+    private func inspectorSubList(_ title: String, rows: [ScmGenericRowDTO]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12), weight: .semibold))
+                .foregroundStyle(p.subColor)
+            ForEach(rows.prefix(8)) { r in
+                HStack {
+                    Text(r.primary)
+                        .font(.system(size: settings.scaleUI(11.5), weight: .medium, design: .monospaced))
+                        .foregroundStyle(p.fgColor)
+                        .lineLimit(1)
+                    Spacer()
+                    if !r.metricLeft.isEmpty {
+                        Text(r.metricLeft)
+                            .font(.system(size: settings.scaleUI(11.5), design: .rounded))
+                            .foregroundStyle(p.subColor)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(p.feedColor, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func kv(_ k: String, _ v: String) -> some View {

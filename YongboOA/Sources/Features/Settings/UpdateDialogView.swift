@@ -72,13 +72,13 @@ public struct UpdateDialogView: View {
                         Button("稍后提醒") {
                             updater.isDialogPresented = false
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     } else {
                         Button("关闭预览（演示模式）") {
                             updater.isDialogPresented = false
                             updater.phase = .idle
                         }
-                        .buttonStyle(.glass)
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     }
                     Spacer()
                     Button {
@@ -87,7 +87,7 @@ public struct UpdateDialogView: View {
                     } label: {
                         Label("立即下载并安全更新", systemImage: "arrow.down.app.fill")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 }
 
             default:
@@ -96,7 +96,7 @@ public struct UpdateDialogView: View {
                 HStack {
                     Spacer()
                     Button("关闭") { updater.isDialogPresented = false }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 }
             }
         }

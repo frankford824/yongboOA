@@ -53,8 +53,13 @@ public struct ImView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.bgColor)
-        .task {
+        .task(id: coordinator.isDemoMode) {
             await loadConversationsAndCache()
+        }
+        .task(id: "\(activeConversation?.id ?? "")-\(coordinator.isDemoMode)") {
+            if let conv = activeConversation, !coordinator.isDemoMode, conv.backendId > 0 {
+                await loadLiveMessages(for: conv)
+            }
         }
         .sheet(item: $previewRequest) { req in
             NativeMediaPreviewSheet(request: req, settings: settings) { msg, sym in
@@ -158,7 +163,7 @@ public struct ImView: View {
                 } label: {
                     Label(showQuickLookup ? "收起查数栏" : "快捷查单查数", systemImage: "sidebar.right")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -184,7 +189,7 @@ public struct ImView: View {
                     } label: {
                         Image(systemName: "face.smiling")
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     .popover(isPresented: $showEmojiPopover) {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 34))], spacing: 8) {
                             ForEach(quickEmojis, id: \.self) { emoji in
@@ -206,7 +211,7 @@ public struct ImView: View {
                     } label: {
                         Label("转任务单", systemImage: "checklist")
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                     Spacer()
                 }
@@ -221,7 +226,7 @@ public struct ImView: View {
                     } label: {
                         Label("发送", systemImage: "paperplane.fill")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                     .disabled(draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -350,37 +355,75 @@ public struct ImView: View {
     }
 
     private func loadConversationsAndCache() async {
-        conversations = [
-            ImConversationDTO(id: "g-design", title: "山野春季主视觉项目群", isGroup: true, memberCount: 6, unreadCount: 2, isPinned: true, lastMessagePreview: "林禾：v4 主图已上传，麻烦审一下出血区", lastMessageTime: "14:18"),
-            ImConversationDTO(id: "g-ops", title: "电商运营与供应链协同", isGroup: true, memberCount: 11, unreadCount: 0, isPinned: true, lastMessagePreview: "陈安：300g 艺术棉纸库存告警已发起采购", lastMessageTime: "11:40"),
-            ImConversationDTO(id: "d-zhouning", title: "周宁（财务结算）", isGroup: false, memberCount: 2, unreadCount: 1, lastMessagePreview: "12 月第 1 期计件批次已生成，请复核", lastMessageTime: "昨天")
-        ]
-        selectedConvId = conversations.first?.id
+        if coordinator.isDemoMode {
+            conversations = [
+                ImConversationDTO(id: "g-design", title: "山野春季主视觉项目群", isGroup: true, memberCount: 6, unreadCount: 2, isPinned: true, lastMessagePreview: "林禾：v4 主图已上传，麻烦审一下出血区", lastMessageTime: "14:18"),
+                ImConversationDTO(id: "g-ops", title: "电商运营与供应链协同", isGroup: true, memberCount: 11, unreadCount: 0, isPinned: true, lastMessagePreview: "陈安：300g 艺术棉纸库存告警已发起采购", lastMessageTime: "11:40"),
+                ImConversationDTO(id: "d-zhouning", title: "周宁（财务结算）", isGroup: false, memberCount: 2, unreadCount: 1, lastMessagePreview: "12 月第 1 期计件批次已生成，请复核", lastMessageTime: "昨天")
+            ]
+            selectedConvId = conversations.first?.id
 
-        var loadedMap: [String: [ImMessageDTO]] = [:]
-        for conv in conversations {
-            let cached = await ImLocalCache.shared.loadMessages(for: conv.id)
-            if !cached.isEmpty {
-                loadedMap[conv.id] = cached
+            var loadedMap: [String: [ImMessageDTO]] = [:]
+            for conv in conversations {
+                let cached = await ImLocalCache.shared.loadMessages(for: conv.id)
+                if !cached.isEmpty { loadedMap[conv.id] = cached }
             }
+            if loadedMap["g-design"] == nil {
+                loadedMap["g-design"] = [
+                    ImMessageDTO(conversationId: "g-design", senderName: "林禾", isSelf: false, text: "春季主视觉 v4 已经按 12mm 安全区重新排版了，附高清预览图。", attachmentFileName: "主视觉-v4.png", sentAtLabel: "14:15"),
+                    ImMessageDTO(conversationId: "g-design", senderName: coordinator.currentUserDisplayName, isSelf: true, text: "收到，我点开原图预览确认一下，没问题就直接归档素材库。", sentAtLabel: "14:18")
+                ]
+            }
+            if loadedMap["g-ops"] == nil {
+                loadedMap["g-ops"] = [
+                    ImMessageDTO(conversationId: "g-ops", senderName: "陈安", isSelf: false, text: "300g 艺术棉纸只剩 42 张，我已经在供应链 360° 核对完在途采购单 PO-20261209-014。", sentAtLabel: "11:40")
+                ]
+            }
+            if loadedMap["d-zhouning"] == nil {
+                loadedMap["d-zhouning"] = [
+                    ImMessageDTO(conversationId: "d-zhouning", senderName: "周宁", isSelf: false, text: "12 月第 1 期计件批次 SET-202612-01 已生成，有 2 条员工自助补录待审核。", sentAtLabel: "昨天 17:50")
+                ]
+            }
+            messagesByConv = loadedMap
+            return
         }
-        if loadedMap["g-design"] == nil {
-            loadedMap["g-design"] = [
-                ImMessageDTO(conversationId: "g-design", senderName: "林禾", isSelf: false, text: "春季主视觉 v4 已经按 12mm 安全区重新排版了，附高清预览图。", attachmentFileName: "主视觉-v4.png", sentAtLabel: "14:15"),
-                ImMessageDTO(conversationId: "g-design", senderName: coordinator.currentUserDisplayName, isSelf: true, text: "收到，我点开原图预览确认一下，没问题就直接归档素材库。", sentAtLabel: "14:18")
-            ]
+
+        do {
+            let liveList = try await coordinator.facade.im.listConversations()
+            conversations = liveList
+            if selectedConvId == nil || !liveList.contains(where: { $0.id == selectedConvId }) {
+                selectedConvId = liveList.first?.id
+            }
+            if let active = activeConversation, active.backendId > 0 {
+                await loadLiveMessages(for: active)
+            }
+        } catch {
+            conversations = []
+            messagesByConv = [:]
+            coordinator.showToast("企业消息拉取失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
         }
-        if loadedMap["g-ops"] == nil {
-            loadedMap["g-ops"] = [
-                ImMessageDTO(conversationId: "g-ops", senderName: "陈安", isSelf: false, text: "300g 艺术棉纸只剩 42 张，我已经在供应链 360° 核对完在途采购单 PO-20261209-014。", sentAtLabel: "11:40")
-            ]
+    }
+
+    private func loadLiveMessages(for conv: ImConversationDTO) async {
+        let cached = await ImLocalCache.shared.loadMessages(for: conv.id)
+        if !cached.isEmpty && messagesByConv[conv.id] == nil {
+            messagesByConv[conv.id] = cached
         }
-        if loadedMap["d-zhouning"] == nil {
-            loadedMap["d-zhouning"] = [
-                ImMessageDTO(conversationId: "d-zhouning", senderName: "周宁", isSelf: false, text: "12 月第 1 期计件批次 SET-202612-01 已生成，有 2 条员工自助补录待审核。", sentAtLabel: "昨天 17:50")
-            ]
+        do {
+            let live = try await coordinator.facade.im.listMessages(
+                conversationId: conv.backendId,
+                afterSeq: 0,
+                currentUserId: coordinator.session?.user.id
+            )
+            messagesByConv[conv.id] = live
+            await ImLocalCache.shared.saveMessages(live, for: conv.id)
+            if let last = live.last, let idx = conversations.firstIndex(where: { $0.id == conv.id }) {
+                conversations[idx].lastMessagePreview = "\(last.senderName)：\(last.text)"
+                conversations[idx].lastMessageTime = last.sentAtLabel
+            }
+        } catch {
+            coordinator.showToast("聊天记录加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
         }
-        messagesByConv = loadedMap
     }
 
     private func clearUnread(for convId: String) {
@@ -391,24 +434,49 @@ public struct ImView: View {
 
     private func sendDraftMessage() {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let convId = activeConversation?.id else { return }
-        let msg = ImMessageDTO(
-            conversationId: convId,
-            senderName: coordinator.currentUserDisplayName,
-            isSelf: true,
-            text: text,
-            sentAtLabel: "刚刚"
-        )
-        var list = messagesByConv[convId] ?? []
-        list.append(msg)
-        messagesByConv[convId] = list
-        if let idx = conversations.firstIndex(where: { $0.id == convId }) {
-            conversations[idx].lastMessagePreview = "我：\(text)"
-            conversations[idx].lastMessageTime = "刚刚"
-        }
+        guard !text.isEmpty, let conv = activeConversation else { return }
         draftText = ""
+
+        if coordinator.isDemoMode {
+            let msg = ImMessageDTO(
+                conversationId: conv.id,
+                senderName: coordinator.currentUserDisplayName,
+                isSelf: true,
+                text: text,
+                sentAtLabel: "刚刚"
+            )
+            var list = messagesByConv[conv.id] ?? []
+            list.append(msg)
+            messagesByConv[conv.id] = list
+            if let idx = conversations.firstIndex(where: { $0.id == conv.id }) {
+                conversations[idx].lastMessagePreview = "我：\(text)"
+                conversations[idx].lastMessageTime = "刚刚"
+            }
+            Task { await ImLocalCache.shared.saveMessages(list, for: conv.id) }
+            return
+        }
+
         Task {
-            await ImLocalCache.shared.saveMessages(list, for: convId)
+            do {
+                let sent = try await coordinator.facade.im.sendMessage(
+                    conversationId: conv.backendId,
+                    body: text,
+                    currentUserId: coordinator.session?.user.id
+                )
+                if let sent {
+                    var list = messagesByConv[conv.id] ?? []
+                    list.append(sent)
+                    messagesByConv[conv.id] = list
+                    if let idx = conversations.firstIndex(where: { $0.id == conv.id }) {
+                        conversations[idx].lastMessagePreview = "我：\(text)"
+                        conversations[idx].lastMessageTime = sent.sentAtLabel
+                    }
+                    await ImLocalCache.shared.saveMessages(list, for: conv.id)
+                }
+            } catch {
+                draftText = text
+                coordinator.showToast("消息发送失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
+            }
         }
     }
 }

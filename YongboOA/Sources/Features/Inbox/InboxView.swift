@@ -94,7 +94,7 @@ public struct InboxView: View {
             } label: {
                 Label(coordinator.isRefreshingNotifications ? "同步中…" : "刷新", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             .disabled(coordinator.isRefreshingNotifications)
 
             Button {
@@ -102,7 +102,7 @@ public struct InboxView: View {
             } label: {
                 Label("全部标为已读", systemImage: "checkmark.circle")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             .disabled(coordinator.unreadNotificationCount == 0)
         }
         .padding(.horizontal, 26)
@@ -310,14 +310,14 @@ public struct NotificationPreviewSheet: View {
                     } label: {
                         Label("标为未读", systemImage: "envelope.badge")
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 } else {
                     Button {
                         coordinator.markNotificationRead(item)
                     } label: {
                         Label("仅标为已读", systemImage: "checkmark")
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 }
 
                 Spacer()
@@ -325,7 +325,7 @@ public struct NotificationPreviewSheet: View {
                 Button("关闭") {
                     coordinator.previewingNotification = nil
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                 if item.targetModule != .inbox {
                     let targetTitle = OaModuleCatalog.descriptor(for: item.targetModule).title
@@ -334,7 +334,7 @@ public struct NotificationPreviewSheet: View {
                     } label: {
                         Label("直达「\(targetTitle)」", systemImage: "arrow.right.circle.fill")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 }
             }
         }

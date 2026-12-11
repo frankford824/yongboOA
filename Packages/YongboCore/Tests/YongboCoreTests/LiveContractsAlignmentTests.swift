@@ -279,4 +279,53 @@ struct LiveContractsAlignmentTests {
         #expect(alerts[0].detail.contains("可优先调拨 2 款"))
         #expect(alerts[0].detail.contains("紧急缺货 3 款"))
     }
+
+    @Test("AssetWorkbench / Settlement / IM / Onboarding 真实端点与字段对齐")
+    func testAssetsSettlementImOnboardingContracts() async throws {
+        let facade = Self.makeMockFacade { req in
+            let path = req.url?.path ?? ""
+            let body: String
+            switch path {
+            case "/v1/asset-workbench/drive/directories":
+                body = """
+                { "data": [{ "directory_id": 10, "name": "定制一区", "prefix": "/dir10", "file_count": 12 }] }
+                """
+            case "/v1/asset-workbench/drive/files":
+                body = """
+                { "data": [{ "id": 701, "upload_directory_id": 10, "upload_directory_name": "定制一区", "original_filename": "海报-v2.psd", "file_size": 10240, "owner_name": "林禾", "difficulty_class": "高难", "operation_source": "client_upload", "created_at": "2026-12-10T10:00:00Z" }] }
+                """
+            case "/v1/asset-workbench/settlement/batches":
+                body = """
+                { "data": [{ "id": 88, "batch_no": "SET-202612-01", "business_month": "2026-12", "status": "generated", "item_count": 18, "gross_amount": "1200.50", "supplement_amount": "100.25", "deduction_amount": "20.00", "net_amount": "1280.75" }] }
+                """
+            case "/v1/im/conversations":
+                body = """
+                { "data": [{ "id": 301, "kind": "group", "name": "设计协同群", "first_seq": 1, "last_seq": 15, "read_seq": 12, "pinned": true }] }
+                """
+            case "/oa-api/onboarding/cases":
+                body = """
+                { "data": { "items": [{ "id": "case-1", "case_no": "OB-001", "candidate_name": "许知微", "department_name": "视觉设计部", "job_title": "设计师", "planned_join_date": "2026-12-15", "status": "pending_approval" }] } }
+                """
+            default:
+                body = "{ \"data\": {} }"
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (Data(body.utf8), resp)
+        }
+
+        let dirs = try await facade.tasksAndAssets.listDriveDirectories()
+        #expect(dirs.count == 1 && dirs[0].name == "定制一区" && dirs[0].itemCount == 12)
+
+        let files = try await facade.tasksAndAssets.listDriveItems(dirIds: [10])
+        #expect(files.count == 1 && files[0].fileName == "海报-v2.psd" && files[0].uploaderName == "林禾")
+
+        let batches = try await facade.settlement.listBatches()
+        #expect(batches.count == 1 && batches[0].period == "2026-12" && batches[0].pieceworkGross == Decimal(string: "1300.75"))
+
+        let convs = try await facade.im.listConversations()
+        #expect(convs.count == 1 && convs[0].backendId == 301 && convs[0].unreadCount == 3 && convs[0].isGroup == true)
+
+        let cases = try await facade.people.listOnboardingApplications()
+        #expect(cases.count == 1 && cases[0].candidateName == "许知微" && cases[0].state == "审批中")
+    }
 }

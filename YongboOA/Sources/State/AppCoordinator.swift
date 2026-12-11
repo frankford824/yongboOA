@@ -542,8 +542,29 @@ public final class AppCoordinator {
         async let financeTask: Void = refreshLiveFinanceSummary()
         async let tasksTask: Void = refreshLiveTasksSummary()
         async let scmTask: Void = refreshLiveScmSummary()
+        async let settleTask: Void = refreshLiveSettlementSummary()
 
-        _ = await (commerceTask, financeTask, tasksTask, scmTask)
+        _ = await (commerceTask, financeTask, tasksTask, scmTask, settleTask)
+    }
+
+    private func refreshLiveSettlementSummary() async {
+        guard isLiveConnected, grants.isGranted(AppGrantCodes.pieceworkSettlement) else { return }
+        guard let my = try? await facade.settlement.getMySettlement() else { return }
+        let cur = my.months.first(where: { $0.businessMonth == my.currentMonth }) ?? my.months.first
+        let prev = my.months.dropFirst().first
+        var items: [HomeMetricItem] = []
+        if let cur {
+            items.append(HomeMetricItem(label: "本月计件条数", value: "\(cur.itemCount) 项", sub: cur.businessMonth))
+            let gross = PieceworkMoneyMath.pieceworkGross(grossAmount: cur.grossAmount.value, supplementAmount: cur.supplementAmount.value)
+            items.append(HomeMetricItem(label: "计件毛额（估）", value: ApiValueHelpers.formatYuan(gross), sub: "基础 + 补录按分汇总", goldTop: true))
+            items.append(HomeMetricItem(label: "本月净应付（估）", value: ApiValueHelpers.formatYuan(my.estimatedNetAmount.value != 0 ? my.estimatedNetAmount.value : cur.netAmount.value), sub: cur.status.isEmpty ? "统计中" : cur.status))
+        }
+        if let prev {
+            items.append(HomeMetricItem(label: "上期结算", value: ApiValueHelpers.formatYuan(prev.netAmount.value), sub: prev.businessMonth))
+        }
+        if !items.isEmpty {
+            settlementMetrics = items
+        }
     }
 
     private func refreshLiveCommerceSummary(from: String, to: String) async {

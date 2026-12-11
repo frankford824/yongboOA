@@ -43,7 +43,7 @@ public struct GlobalSearchSheet: View {
                 Button("Esc") {
                     coordinator.isGlobalSearchPresented = false
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)

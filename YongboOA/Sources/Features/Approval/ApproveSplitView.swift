@@ -150,7 +150,7 @@ public struct ApproveSplitView: View {
             } label: {
                 Label(isLoadingList ? "同步中…" : "刷新", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             .disabled(isLoadingList)
 
             Button {
@@ -158,7 +158,7 @@ public struct ApproveSplitView: View {
             } label: {
                 Label("发起审批（支持 OCR）", systemImage: "plus.circle.fill")
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 13)
@@ -373,7 +373,7 @@ public struct ApproveSplitView: View {
                                             await hydrateDocument(id: doc.id, reveal: true)
                                         }
                                     }
-                                    .buttonStyle(.glass)
+                                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                                     .disabled(isRevealed || isHydrating)
                                 }
                             }
@@ -473,7 +473,7 @@ public struct ApproveSplitView: View {
                                         } label: {
                                             Label(isSubmittingAction ? "提交中…" : "同意通过", systemImage: "checkmark.circle.fill")
                                         }
-                                        .buttonStyle(.glassProminent)
+                                        .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                                         .disabled(isSubmittingAction)
 
                                         Button {
@@ -481,7 +481,7 @@ public struct ApproveSplitView: View {
                                         } label: {
                                             Label("退回修改", systemImage: "arrow.uturn.backward")
                                         }
-                                        .buttonStyle(.glass)
+                                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                                         .disabled(isSubmittingAction)
 
                                         Button(role: .destructive) {
@@ -489,7 +489,7 @@ public struct ApproveSplitView: View {
                                         } label: {
                                             Label("拒绝单据", systemImage: "xmark.circle")
                                         }
-                                        .buttonStyle(.glass)
+                                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                                         .disabled(isSubmittingAction)
                                     } else if doc.displayState == "待付款" {
                                         Button {
@@ -497,7 +497,7 @@ public struct ApproveSplitView: View {
                                         } label: {
                                             Label(isSubmittingAction ? "提交中…" : "确认已付款", systemImage: "yensign.circle.fill")
                                         }
-                                        .buttonStyle(.glassProminent)
+                                        .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                                         .disabled(isSubmittingAction)
                                     }
                                     Spacer()
@@ -793,7 +793,7 @@ private struct ApprovalComposeSheet: View {
                 } label: {
                     Label(isRunningOCR ? "Vision 识别中…" : "导入发票截图 OCR", systemImage: "doc.viewfinder")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 .disabled(isRunningOCR)
             }
 
@@ -806,7 +806,7 @@ private struct ApprovalComposeSheet: View {
                     Button("一键解析回填") {
                         applyParsedText(rawPasteOrOCR)
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     .disabled(rawPasteOrOCR.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
@@ -848,13 +848,13 @@ private struct ApprovalComposeSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 Button {
                     Task { await submit() }
                 } label: {
                     Label(isSubmitting ? "提交中…" : "提交审批单", systemImage: "paperplane.fill")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 .disabled(isSubmitting || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

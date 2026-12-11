@@ -206,6 +206,56 @@ public struct YongboPrimaryButton: View {
     }
 }
 
+/// 统一按钮样式（对齐 Windows UiHelpers.PrimaryButton / QuietButton / DangerButton，替代内容区里易发糊截断的 .glass）。
+public enum YongboButtonVariant {
+    case primary
+    case secondary
+    case destructive
+}
+
+public struct YongboButtonStyle: ButtonStyle {
+    let variant: YongboButtonVariant
+    let settings: AppSettings
+
+    public init(_ variant: YongboButtonVariant = .secondary, settings: AppSettings) {
+        self.variant = variant
+        self.settings = settings
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        let p = settings.currentPalette
+        let fg: Color = switch variant {
+        case .primary: Color.white
+        case .secondary: p.fgColor
+        case .destructive: p.badColor
+        }
+        let bg: AnyShapeStyle = switch variant {
+        case .primary: AnyShapeStyle(p.accentGradient)
+        case .secondary: AnyShapeStyle(configuration.isPressed ? p.feedColor : p.cardColor)
+        case .destructive: AnyShapeStyle(p.badBgColor)
+        }
+        let border: Color = switch variant {
+        case .primary: Color.clear
+        case .secondary: p.lineColor
+        case .destructive: p.badColor.opacity(0.35)
+        }
+
+        configuration.label
+            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: variant == .primary ? .semibold : .medium))
+            .foregroundStyle(fg)
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6.5)
+            .background(bg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(border, lineWidth: 1)
+            )
+            .opacity(configuration.isPressed ? 0.84 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+}
+
 /// 对齐 Windows UiHelpers.GhostButton（右对齐轻文字链接按钮）。
 public struct YongboGhostButton: View {
     let title: String

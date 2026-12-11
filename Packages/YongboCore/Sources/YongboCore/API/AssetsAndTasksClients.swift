@@ -395,6 +395,239 @@ public struct AssetExplorerItemDTO: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
+public struct WorkbenchDriveDirectoryDTO: Equatable, Sendable, Codable {
+    public var directoryId: Int64?
+    public var name: String
+    public var prefix: String?
+    public var difficultyClass: String?
+    public var fileCount: Int
+    public var orderCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case name, prefix
+        case directoryId = "directory_id"
+        case difficultyClass = "difficulty_class"
+        case fileCount = "file_count"
+        case orderCount = "order_count"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        directoryId = try? c.decode(Int64.self, forKey: .directoryId)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        prefix = try? c.decode(String.self, forKey: .prefix)
+        difficultyClass = try? c.decode(String.self, forKey: .difficultyClass)
+        fileCount = (try? c.decode(Int.self, forKey: .fileCount)) ?? 0
+        orderCount = (try? c.decode(Int.self, forKey: .orderCount)) ?? 0
+    }
+}
+
+public struct WorkbenchDriveFileFullDTO: Equatable, Sendable, Codable {
+    public var id: Int64
+    public var submissionId: Int64
+    public var submissionNo: String
+    public var ownerUserId: Int64
+    public var ownerName: String?
+    public var ownerUsername: String?
+    public var supplementDate: String?
+    public var uploadDirectoryId: Int64?
+    public var uploadDirectoryName: String
+    public var difficultyClass: String?
+    public var orderNo: String
+    public var originalFilename: String
+    public var displayName: String?
+    public var relativePath: String?
+    public var fileType: String
+    public var mimeType: String
+    public var fileSize: Int64
+    public var previewStatus: String
+    public var operationSource: String?
+    public var createdAt: String
+
+    public var effectiveName: String {
+        if let d = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty { return d }
+        return originalFilename
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case submissionId = "submission_id"
+        case submissionNo = "submission_no"
+        case ownerUserId = "owner_user_id"
+        case ownerName = "owner_name"
+        case ownerUsername = "owner_username"
+        case supplementDate = "supplement_date"
+        case uploadDirectoryId = "upload_directory_id"
+        case uploadDirectoryName = "upload_directory_name"
+        case difficultyClass = "difficulty_class"
+        case orderNo = "order_no"
+        case originalFilename = "original_filename"
+        case displayName = "display_name"
+        case relativePath = "relative_path"
+        case fileType = "file_type"
+        case mimeType = "mime_type"
+        case fileSize = "file_size"
+        case previewStatus = "preview_status"
+        case operationSource = "operation_source"
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(Int64.self, forKey: .id)) ?? 0
+        submissionId = (try? c.decode(Int64.self, forKey: .submissionId)) ?? 0
+        submissionNo = (try? c.decode(String.self, forKey: .submissionNo)) ?? ""
+        ownerUserId = (try? c.decode(Int64.self, forKey: .ownerUserId)) ?? 0
+        ownerName = try? c.decode(String.self, forKey: .ownerName)
+        ownerUsername = try? c.decode(String.self, forKey: .ownerUsername)
+        supplementDate = try? c.decode(String.self, forKey: .supplementDate)
+        uploadDirectoryId = try? c.decode(Int64.self, forKey: .uploadDirectoryId)
+        uploadDirectoryName = (try? c.decode(String.self, forKey: .uploadDirectoryName)) ?? ""
+        difficultyClass = try? c.decode(String.self, forKey: .difficultyClass)
+        orderNo = (try? c.decode(String.self, forKey: .orderNo)) ?? ""
+        originalFilename = (try? c.decode(String.self, forKey: .originalFilename)) ?? ""
+        displayName = try? c.decode(String.self, forKey: .displayName)
+        relativePath = try? c.decode(String.self, forKey: .relativePath)
+        fileType = (try? c.decode(String.self, forKey: .fileType)) ?? ""
+        mimeType = (try? c.decode(String.self, forKey: .mimeType)) ?? ""
+        fileSize = (try? c.decode(Int64.self, forKey: .fileSize)) ?? 0
+        previewStatus = (try? c.decode(String.self, forKey: .previewStatus)) ?? ""
+        operationSource = try? c.decode(String.self, forKey: .operationSource)
+        createdAt = (try? c.decode(String.self, forKey: .createdAt)) ?? ""
+    }
+}
+
+public struct MaterialFolderRowDTO: Equatable, Sendable, Codable {
+    public var path: String
+    public var name: String
+    public var sourceType: String
+    public var fileCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case path, name
+        case sourceType = "source_type"
+        case fileCount = "file_count"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = (try? c.decode(String.self, forKey: .path)) ?? ""
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        sourceType = (try? c.decode(String.self, forKey: .sourceType)) ?? ""
+        fileCount = (try? c.decode(Int.self, forKey: .fileCount)) ?? 0
+    }
+}
+
+public struct SystemAssetRowDTO: Equatable, Sendable, Codable {
+    public var id: Int64
+    public var resourceId: String?
+    public var sourceType: String?
+    public var sourceLabel: String?
+    public var skuCode: String?
+    public var primarySkuCode: String?
+    public var fileName: String?
+    public var originalFilename: String?
+    public var productName: String?
+    public var previewUrl: String?
+    public var downloadUrl: String?
+    public var createdByName: String?
+    public var originPath: String?
+    public var createdAt: String?
+
+    public var displayName: String {
+        for cand in [fileName, originalFilename, productName] {
+            if let s = cand?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+        }
+        return "素材 #\(id)"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case resourceId = "resource_id"
+        case sourceType = "source_type"
+        case sourceLabel = "source_label"
+        case skuCode = "sku_code"
+        case primarySkuCode = "primary_sku_code"
+        case fileName = "file_name"
+        case originalFilename = "original_filename"
+        case productName = "product_name"
+        case previewUrl = "preview_url"
+        case downloadUrl = "download_url"
+        case createdByName = "created_by_name"
+        case originPath = "origin_path"
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(Int64.self, forKey: .id)) ?? 0
+        resourceId = try? c.decode(String.self, forKey: .resourceId)
+        sourceType = try? c.decode(String.self, forKey: .sourceType)
+        sourceLabel = try? c.decode(String.self, forKey: .sourceLabel)
+        skuCode = try? c.decode(String.self, forKey: .skuCode)
+        primarySkuCode = try? c.decode(String.self, forKey: .primarySkuCode)
+        fileName = try? c.decode(String.self, forKey: .fileName)
+        originalFilename = try? c.decode(String.self, forKey: .originalFilename)
+        productName = try? c.decode(String.self, forKey: .productName)
+        previewUrl = try? c.decode(String.self, forKey: .previewUrl)
+        downloadUrl = try? c.decode(String.self, forKey: .downloadUrl)
+        createdByName = try? c.decode(String.self, forKey: .createdByName)
+        originPath = try? c.decode(String.self, forKey: .originPath)
+        createdAt = try? c.decode(String.self, forKey: .createdAt)
+    }
+}
+
+public struct MaterialBrowseResultDTO: Equatable, Sendable, Codable {
+    public var path: String
+    public var folders: [MaterialFolderRowDTO]
+    public var files: [SystemAssetRowDTO]
+    public var total: Int
+
+    public init(path: String = "", folders: [MaterialFolderRowDTO] = [], files: [SystemAssetRowDTO] = [], total: Int = 0) {
+        self.path = path
+        self.folders = folders
+        self.files = files
+        self.total = total
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = (try? c.decode(String.self, forKey: .path)) ?? ""
+        folders = (try? c.decode([MaterialFolderRowDTO].self, forKey: .folders)) ?? []
+        files = (try? c.decode([SystemAssetRowDTO].self, forKey: .files)) ?? []
+        total = (try? c.decode(Int.self, forKey: .total)) ?? files.count
+    }
+}
+
+public struct WorkbenchFilePreviewDTO: Equatable, Sendable, Codable {
+    public var fileId: Int64
+    public var status: String
+    public var preparing: Bool
+    public var previewUrl: String?
+    public var downloadUrl: String?
+    public var filename: String?
+    public var fileSize: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case status, preparing, filename
+        case fileId = "file_id"
+        case previewUrl = "preview_url"
+        case downloadUrl = "download_url"
+        case fileSize = "file_size"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fileId = (try? c.decode(Int64.self, forKey: .fileId)) ?? 0
+        status = (try? c.decode(String.self, forKey: .status)) ?? ""
+        preparing = (try? c.decode(Bool.self, forKey: .preparing)) ?? false
+        previewUrl = try? c.decode(String.self, forKey: .previewUrl)
+        downloadUrl = try? c.decode(String.self, forKey: .downloadUrl)
+        filename = try? c.decode(String.self, forKey: .filename)
+        fileSize = try? c.decode(Int64.self, forKey: .fileSize)
+    }
+}
+
 public struct TaskAndAssetClient: Sendable {
     private let transport: YongboHTTPTransport
 
@@ -402,27 +635,127 @@ public struct TaskAndAssetClient: Sendable {
         self.transport = transport
     }
 
+    /// 1:1 对齐 Windows WorkbenchClient.ListDriveDirectoriesAsync (`/v1/asset-workbench/drive/directories`)
+    public func listDriveDirectories() async throws -> [AssetDirectoryNodeDTO] {
+        let resp: ApiDataEnvelope<[WorkbenchDriveDirectoryDTO]> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: "/v1/asset-workbench/drive/directories",
+            pathTemplate: "/v1/asset-workbench/drive/directories"
+        )
+        return (resp.data ?? []).enumerated().map { idx, d in
+            AssetDirectoryNodeDTO(
+                id: d.directoryId ?? Int64(-(idx + 1)),
+                name: d.name.isEmpty ? "未分组目录" : d.name,
+                path: d.prefix ?? "/\(d.name)",
+                itemCount: d.fileCount
+            )
+        }
+    }
+
+    /// 1:1 对齐 Windows WorkbenchClient.ListDriveFilesFullAsync (`/v1/asset-workbench/drive/files`)
     public func listDriveItems(
         dirIds: [Int64] = [],
         operationSource: String? = nil,
         supplementDate: String? = nil,
-        view: String? = nil,
-        beforeId: Int64? = nil,
-        query: String? = nil
+        query: String? = nil,
+        page: Int = 1,
+        pageSize: Int = 50
     ) async throws -> [AssetExplorerItemDTO] {
-        struct Page: Decodable, Sendable { let items: [AssetExplorerItemDTO]? }
-        let dirParam = dirIds.isEmpty ? nil : dirIds.map(String.init).joined(separator: ",")
-        let path = YongboHTTPTransport.buildQuery("/v1/asset-workbench/drive/items", parameters: [
+        let positiveDirIds = dirIds.filter { $0 > 0 }
+        let dirParam = positiveDirIds.isEmpty ? nil : positiveDirIds.map(String.init).joined(separator: ",")
+        let unassigned = dirIds.contains(where: { $0 <= 0 }) && positiveDirIds.isEmpty
+        let path = YongboHTTPTransport.buildQuery("/v1/asset-workbench/drive/files", parameters: [
+            ("unassigned", unassigned ? "1" : nil),
             ("dir_ids", dirParam),
             ("operation_source", operationSource),
             ("supplement_date", supplementDate),
-            ("view", view),
-            ("before_id", beforeId.map(String.init)),
-            ("q", query)
+            ("q", query),
+            ("page", String(page)),
+            ("page_size", String(pageSize))
         ])
-        let resp: ApiDataEnvelope<Page> = try await transport.sendJSON(
-            method: "GET", pathAndQuery: path, pathTemplate: "/v1/asset-workbench/drive/items"
+        let resp: ApiPagedEnvelope<WorkbenchDriveFileFullDTO> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: path,
+            pathTemplate: "/v1/asset-workbench/drive/files",
+            timeout: 30
         )
-        return resp.data?.items ?? []
+        return resp.data.map { row in
+            let name = row.effectiveName
+            let ext = (name as NSString).pathExtension.lowercased()
+            return AssetExplorerItemDTO(
+                id: row.id,
+                directoryId: row.uploadDirectoryId ?? 0,
+                directoryName: row.uploadDirectoryName.isEmpty ? "未分组" : row.uploadDirectoryName,
+                fileName: name,
+                fileExt: ext.isEmpty ? (row.fileType.isEmpty ? "file" : row.fileType) : ext,
+                fileSize: row.fileSize,
+                uploaderName: row.ownerName ?? row.ownerUsername ?? "成员",
+                difficultyLevel: row.difficultyClass ?? "标准",
+                operationSource: row.operationSource ?? "client_upload",
+                supplementDate: row.supplementDate,
+                uploadedAt: TaskMapper.formatShortTime(TaskMapper.parseDate(row.createdAt)),
+                previewUrl: nil,
+                downloadUrl: nil,
+                isDeleted: false
+            )
+        }
+    }
+
+    /// 1:1 对齐 Windows AssetResourceClient.BrowseMaterialsAsync (`/v1/asset-workbench/materials/browse`)
+    public func browseMaterials(
+        path folderPath: String = "",
+        query: String? = nil,
+        page: Int = 1,
+        pageSize: Int = 50
+    ) async throws -> MaterialBrowseResultDTO {
+        let url = YongboHTTPTransport.buildQuery("/v1/asset-workbench/materials/browse", parameters: [
+            ("path", folderPath.isEmpty ? nil : folderPath),
+            ("q", query),
+            ("page", String(page)),
+            ("size", String(pageSize))
+        ])
+        let resp: ApiDataEnvelope<MaterialBrowseResultDTO> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: url,
+            pathTemplate: "/v1/asset-workbench/materials/browse",
+            timeout: 30
+        )
+        return resp.data ?? MaterialBrowseResultDTO()
+    }
+
+    public func getDriveFilePreview(fileId: Int64) async throws -> WorkbenchFilePreviewDTO? {
+        let resp: ApiDataEnvelope<WorkbenchFilePreviewDTO> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: "/v1/asset-workbench/files/\(fileId)/preview",
+            pathTemplate: "/v1/asset-workbench/files/{file_id}/preview"
+        )
+        return resp.data
+    }
+
+    public func getDriveFileDownload(fileId: Int64) async throws -> WorkbenchFilePreviewDTO? {
+        let resp: ApiDataEnvelope<WorkbenchFilePreviewDTO> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: "/v1/asset-workbench/files/\(fileId)/download",
+            pathTemplate: "/v1/asset-workbench/files/{file_id}/download"
+        )
+        return resp.data
+    }
+
+    public func getSystemAssetPreview(assetId: Int64) async throws -> WorkbenchFilePreviewDTO? {
+        let resp: ApiDataEnvelope<WorkbenchFilePreviewDTO> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: "/v1/asset-workbench/system-assets/\(assetId)/preview?rendition=preview",
+            pathTemplate: "/v1/asset-workbench/system-assets/{asset_id}/preview"
+        )
+        return resp.data
+    }
+
+    public func getSystemAssetDownload(assetId: Int64) async throws -> WorkbenchFilePreviewDTO? {
+        let resp: ApiDataEnvelope<WorkbenchFilePreviewDTO> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: "/v1/asset-workbench/system-assets/\(assetId)/download",
+            pathTemplate: "/v1/asset-workbench/system-assets/{asset_id}/download"
+        )
+        return resp.data
     }
 }

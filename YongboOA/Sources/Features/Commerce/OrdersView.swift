@@ -91,7 +91,7 @@ public struct OrdersView: View {
             } label: {
                 Label(isLoading ? "加载中…" : "查询", systemImage: "magnifyingglass")
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
             .disabled(isLoading)
         }
         .padding(.horizontal, 22)
@@ -227,7 +227,7 @@ public struct OrdersView: View {
                             Button("加载下一页") {
                                 Task { await loadOrders(reset: false) }
                             }
-                            .buttonStyle(.glass)
+                            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                             .padding(14)
                         }
                     }

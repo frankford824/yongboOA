@@ -133,13 +133,13 @@ public struct NativeMediaPreviewSheet: View {
             if request.mediaKind == .image || request.mediaKind == .designWithPreview {
                 HStack(spacing: 6) {
                     Button { zoomScale = max(0.25, zoomScale - 0.25) } label: { Image(systemName: "minus.magnifyingglass") }
-                        .buttonStyle(.glass)
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     Text("\(Int(zoomScale * 100))%")
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .frame(width: 46)
                     Button { zoomScale = min(5.0, zoomScale + 0.25) } label: { Image(systemName: "plus.magnifyingglass") }
-                        .buttonStyle(.glass)
-                    Button("1:1") { zoomScale = 1.0 }.buttonStyle(.glass)
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                    Button("1:1") { zoomScale = 1.0 }.buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                 }
             }
 
@@ -149,7 +149,7 @@ public struct NativeMediaPreviewSheet: View {
                 } label: {
                     Label("QuickLook", systemImage: "eye")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                 Button {
                     NSWorkspace.shared.open(local)
@@ -157,11 +157,11 @@ public struct NativeMediaPreviewSheet: View {
                 } label: {
                     Label("本机软件打开", systemImage: "arrow.up.forward.app")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
             }
 
             Button("关闭") { dismiss() }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
@@ -239,7 +239,7 @@ public struct NativeMediaPreviewSheet: View {
                     } label: {
                         Label("空格 QuickLook 预览", systemImage: "eye.fill")
                     }
-                    .buttonStyle(.glass)
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                     Button {
                         NSWorkspace.shared.open(local)
@@ -247,7 +247,7 @@ public struct NativeMediaPreviewSheet: View {
                     } label: {
                         Label("用本机软件打开", systemImage: "arrow.up.forward.app.fill")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 } else {
                     Button {
                         if let remote = request.downloadURL ?? request.previewURL {
@@ -258,7 +258,7 @@ public struct NativeMediaPreviewSheet: View {
                     } label: {
                         Label("下载并用本机软件打开", systemImage: "arrow.down.circle.fill")
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 }
             }
         }

@@ -199,17 +199,17 @@ public struct SettingsView: View {
                         }
                     }
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
 
                 Button("演示可选更新") {
                     coordinator.updater.presentSimulatedUpdate(forced: false)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                 Button("演示强制更新") {
                     coordinator.updater.presentSimulatedUpdate(forced: true)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             }
             .padding(.top, 6)
 

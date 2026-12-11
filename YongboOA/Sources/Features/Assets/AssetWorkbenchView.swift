@@ -29,6 +29,9 @@ public struct AssetWorkbenchView: View {
     @State private var uploadQueue: [LocalUploadCandidate] = []
     @State private var previewRequest: NativeMediaPreviewRequest?
     @State private var isDropTargeted = false
+    @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var materialFolderPath: String = ""
 
     private var settings: AppSettings { coordinator.settings }
     private var p: ThemePalette { settings.currentPalette }
@@ -135,7 +138,7 @@ public struct AssetWorkbenchView: View {
                 } label: {
                     Label("上传文件/目录", systemImage: "arrow.up.doc.fill")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
             }
 
             Button {
@@ -143,7 +146,7 @@ public struct AssetWorkbenchView: View {
             } label: {
                 Label("导出台账", systemImage: "tablecells")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)
@@ -176,7 +179,7 @@ public struct AssetWorkbenchView: View {
                 Button("清除多目录筛选（\(selectedDirIds.count)）") {
                     selectedDirIds.removeAll()
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
             }
         }
         .padding(.horizontal, 20)
@@ -386,7 +389,7 @@ public struct AssetWorkbenchView: View {
                                 Label("原生高清预览", systemImage: "eye.fill")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.glassProminent)
+                            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                         }
 
                         VStack(spacing: 6) {
@@ -470,7 +473,7 @@ public struct AssetWorkbenchView: View {
                     Label("提交上传（\(uploadQueue.count) 文件 / \(groups.count) 组）", systemImage: "icloud.and.arrow.up.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
             }
         }
     }
@@ -508,15 +511,53 @@ public struct AssetWorkbenchView: View {
     }
 
     private func openPreview(_ item: AssetExplorerItemDTO) {
-        previewRequest = NativeMediaPreviewRequest(
-            title: item.fileName,
-            fileName: item.fileName,
-            previewURL: item.previewUrl.flatMap(URL.init(string:)),
-            downloadURL: item.downloadUrl.flatMap(URL.init(string:)),
-            fileSize: item.fileSize,
-            deliveryChannel: settings.lanMediaAccelerationEnabled ? "内网 NAS 加速" : "云端",
-            cacheKey: "asset-\(item.id)-\(item.fileName)"
-        )
+        if coordinator.isDemoMode {
+            previewRequest = NativeMediaPreviewRequest(
+                title: item.fileName,
+                fileName: item.fileName,
+                previewURL: nil,
+                downloadURL: nil,
+                fileSize: item.fileSize,
+                deliveryChannel: "演示模式",
+                cacheKey: "demo-asset-\(item.id)-\(item.fileName)"
+            )
+            return
+        }
+
+        Task {
+            var prevStr = item.previewUrl
+            var dlStr = item.downloadUrl
+            if mode == .customDelivery {
+                if let pInfo = try? await coordinator.facade.tasksAndAssets.getDriveFilePreview(fileId: item.id) {
+                    prevStr = pInfo.previewUrl ?? pInfo.downloadUrl ?? prevStr
+                }
+                if let dInfo = try? await coordinator.facade.tasksAndAssets.getDriveFileDownload(fileId: item.id) {
+                    dlStr = dInfo.downloadUrl ?? dlStr
+                }
+            } else {
+                if let pInfo = try? await coordinator.facade.tasksAndAssets.getSystemAssetPreview(assetId: item.id) {
+                    prevStr = pInfo.previewUrl ?? pInfo.downloadUrl ?? prevStr
+                }
+                if let dInfo = try? await coordinator.facade.tasksAndAssets.getSystemAssetDownload(assetId: item.id) {
+                    dlStr = dInfo.downloadUrl ?? dlStr
+                }
+            }
+            let base = await coordinator.facade.transport.baseURL
+            func absURL(_ raw: String?) -> URL? {
+                guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+                if s.hasPrefix("http://") || s.hasPrefix("https://") { return URL(string: s) }
+                return URL(string: s, relativeTo: base)?.absoluteURL
+            }
+            previewRequest = NativeMediaPreviewRequest(
+                title: item.fileName,
+                fileName: item.fileName,
+                previewURL: absURL(prevStr),
+                downloadURL: absURL(dlStr),
+                fileSize: item.fileSize,
+                deliveryChannel: settings.lanMediaAccelerationEnabled ? "内网 NAS 优先" : "云端直连",
+                cacheKey: "\(mode.rawValue)-\(item.id)-\(item.fileName)"
+            )
+        }
     }
 
     private func pickLocalFilesOrFolders() {
@@ -591,16 +632,16 @@ public struct AssetWorkbenchView: View {
     }
 
     private func loadExplorerData() async {
-        directories = [
-            AssetDirectoryNodeDTO(id: 1, name: "山野旗舰店 · 2026 春季", path: "/山野旗舰店/2026春季", itemCount: 3),
-            AssetDirectoryNodeDTO(id: 2, name: "花间设计店 · 婚礼定制", path: "/花间设计店/婚礼定制", itemCount: 2),
-            AssetDirectoryNodeDTO(id: 3, name: "漫游工作室 · 露营周边", path: "/漫游工作室/露营周边", itemCount: 1)
-        ]
-
+        loadError = nil
         if coordinator.isDemoMode {
+            directories = [
+                AssetDirectoryNodeDTO(id: 1, name: "山野旗舰店 · 2026 春季", path: "/山野旗舰店/2026春季", itemCount: 3),
+                AssetDirectoryNodeDTO(id: 2, name: "花间设计店 · 婚礼定制", path: "/花间设计店/婚礼定制", itemCount: 2),
+                AssetDirectoryNodeDTO(id: 3, name: "漫游工作室 · 露营周边", path: "/漫游工作室/露营周边", itemCount: 1)
+            ]
             items = [
-                AssetExplorerItemDTO(id: 101, directoryId: 1, directoryName: "山野旗舰店 · 2026 春季", fileName: "山野春季主视觉-v4.psd", fileExt: "psd", fileSize: 25_400_000, uploaderName: "林禾", difficultyLevel: "高难", operationSource: "task_archive", uploadedAt: "今天 14:18", previewUrl: "https://example.invalid/demo"),
-                AssetExplorerItemDTO(id: 102, directoryId: 1, directoryName: "山野旗舰店 · 2026 春季", fileName: "春季主图成片.png", fileExt: "png", fileSize: 4_820_000, uploaderName: "林禾", difficultyLevel: "标准", operationSource: "client_upload", uploadedAt: "今天 13:50", previewUrl: "https://example.invalid/demo"),
+                AssetExplorerItemDTO(id: 101, directoryId: 1, directoryName: "山野旗舰店 · 2026 春季", fileName: "山野春季主视觉-v4.psd", fileExt: "psd", fileSize: 25_400_000, uploaderName: "林禾", difficultyLevel: "高难", operationSource: "task_archive", uploadedAt: "今天 14:18"),
+                AssetExplorerItemDTO(id: 102, directoryId: 1, directoryName: "山野旗舰店 · 2026 春季", fileName: "春季主图成片.png", fileExt: "png", fileSize: 4_820_000, uploaderName: "林禾", difficultyLevel: "标准", operationSource: "client_upload", uploadedAt: "今天 13:50"),
                 AssetExplorerItemDTO(id: 103, directoryId: 2, directoryName: "花间设计店 · 婚礼定制", fileName: "婚礼迎宾牌印刷刀版.pdf", fileExt: "pdf", fileSize: 2_140_000, uploaderName: "周墨", difficultyLevel: "标准", operationSource: "self_supplement", supplementDate: "2026-12-09", uploadedAt: "昨天 17:30"),
                 AssetExplorerItemDTO(id: 104, directoryId: 2, directoryName: "花间设计店 · 婚礼定制", fileName: "迎宾牌展示短视频.mp4", fileExt: "mp4", fileSize: 18_600_000, uploaderName: "沈青", difficultyLevel: "高难", operationSource: "client_upload", uploadedAt: "昨天 11:05"),
                 AssetExplorerItemDTO(id: 105, directoryId: 3, directoryName: "漫游工作室 · 露营周边", fileName: "露营指引牌-精修.ai", fileExt: "ai", fileSize: 9_310_000, uploaderName: "周墨", difficultyLevel: "简单", operationSource: "client_upload", uploadedAt: "12-07 16:40"),
@@ -610,16 +651,61 @@ public struct AssetWorkbenchView: View {
             return
         }
 
+        isLoading = true
+        defer { isLoading = false }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+
         do {
-            items = try await coordinator.facade.tasksAndAssets.listDriveItems(
-                dirIds: Array(selectedDirIds),
-                operationSource: operationSourceFilter == "all" ? nil : operationSourceFilter,
-                supplementDate: supplementDateFilter.isEmpty ? nil : supplementDateFilter,
-                view: showDeletionsOnly ? "deletions" : nil
-            )
+            if mode == .customDelivery {
+                async let dirsTask = coordinator.facade.tasksAndAssets.listDriveDirectories()
+                async let filesTask = coordinator.facade.tasksAndAssets.listDriveItems(
+                    dirIds: Array(selectedDirIds),
+                    operationSource: operationSourceFilter == "all" ? nil : operationSourceFilter,
+                    supplementDate: supplementDateFilter.isEmpty ? nil : supplementDateFilter,
+                    query: q.isEmpty ? nil : q
+                )
+                let (dirs, files) = try await (dirsTask, filesTask)
+                directories = dirs
+                items = files
+            } else {
+                let res = try await coordinator.facade.tasksAndAssets.browseMaterials(
+                    path: materialFolderPath,
+                    query: q.isEmpty ? nil : q
+                )
+                directories = res.folders.enumerated().map { idx, folder in
+                    AssetDirectoryNodeDTO(
+                        id: Int64(idx + 1),
+                        name: folder.name.isEmpty ? folder.path : folder.name,
+                        path: folder.path,
+                        itemCount: folder.fileCount
+                    )
+                }
+                items = res.files.map { row in
+                    let name = row.displayName
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    return AssetExplorerItemDTO(
+                        id: row.id,
+                        directoryId: 0,
+                        directoryName: row.sourceLabel ?? row.originPath ?? "成品素材库",
+                        fileName: name,
+                        fileExt: ext.isEmpty ? "file" : ext,
+                        fileSize: 0,
+                        uploaderName: row.createdByName ?? "成员",
+                        difficultyLevel: row.primarySkuCode ?? row.skuCode ?? "标准",
+                        operationSource: row.sourceType ?? "task_archive",
+                        uploadedAt: TaskMapper.formatShortTime(TaskMapper.parseDate(row.createdAt)),
+                        previewUrl: row.previewUrl,
+                        downloadUrl: row.downloadUrl,
+                        isDeleted: false
+                    )
+                }
+            }
             selectedItemId = items.first?.id
         } catch {
-            coordinator.showToast("目录文件加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
+            loadError = error.localizedDescription
+            directories = []
+            items = []
+            coordinator.showToast("\(mode.title)加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
         }
     }
 }

@@ -35,10 +35,14 @@ public struct PersonnelView: View {
     private var filteredPeople: [OaPersonRecordDTO] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return people.filter { person in
+            let isOutsource = {
+                let et = person.employmentType.lowercased()
+                return et.contains("outsource") || et.contains("外包")
+            }()
             let matchMode: Bool = switch leftMode {
-            case .org: person.employmentType != "outsource"
+            case .org: !isOutsource
             case .shop: !person.shopNames.isEmpty
-            case .outsource: person.employmentType == "outsource"
+            case .outsource: isOutsource
             }
             let matchQuery = q.isEmpty
                 || person.displayName.localizedCaseInsensitiveContains(q)
@@ -226,7 +230,7 @@ public struct PersonnelView: View {
                 } label: {
                     Label("配置应用授权", systemImage: "checkmark.shield")
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
             }
             .padding(18)
             .yongboSurface(settings: settings, cornerRadius: 15)
@@ -272,7 +276,7 @@ public struct PersonnelView: View {
                             }
                             coordinator.showToast("已通过「\(app.candidateName)」入职审批并应用预设", symbol: "checkmark.seal.fill")
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                     }
                 }
                 .padding(14)
@@ -304,8 +308,8 @@ public struct PersonnelView: View {
                 OaPersonRecordDTO(id: 2001, username: "zhoumo_ext", displayName: "周墨", employeeNo: "EX-014", department: "定制外包池", team: "平面交稿", jobTitle: "外包定制设计师", mobile: "139-8821-1014", employmentType: "outsource", grade: "A级定级", status: "合作中", shopNames: [])
             ]
             onboardings = [
-                OnboardingApplicationDTO(id: 501, candidateName: "许知微", department: "视觉设计部", position: "电商详情页设计师", plannedJoinDate: "2026-12-15", state: "待审批", presetCode: "designer"),
-                OnboardingApplicationDTO(id: 502, candidateName: "陆远", department: "电商运营部", position: "小红书渠道运营", plannedJoinDate: "2026-12-18", state: "待审批", presetCode: "operations")
+                OnboardingApplicationDTO(id: "501", caseNo: "OB-202612-001", candidateName: "许知微", department: "视觉设计部", position: "电商详情页设计师", plannedJoinDate: "2026-12-15", state: "审批中", presetCode: "designer"),
+                OnboardingApplicationDTO(id: "502", caseNo: "OB-202612-002", candidateName: "陆远", department: "电商运营部", position: "小红书渠道运营", plannedJoinDate: "2026-12-18", state: "审批中", presetCode: "operations")
             ]
             selectedPersonId = people.first?.id
             return
