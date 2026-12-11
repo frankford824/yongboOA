@@ -90,17 +90,9 @@ public struct SettlementWorkbenchView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("计件与结算")
-                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
-                        .foregroundStyle(p.fgColor)
-                    YongboStatusPill("PieceworkGross 精确分位口径", tone: .accent, settings: settings)
-                }
-                Text("支持计件毛额汇总、员工自助补录与附件预览、质检导入 v2、多收款人重算与缺失档案精准诊断")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                    .foregroundStyle(p.mutedColor)
-            }
+            Text("计件与结算")
+                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
+                .foregroundStyle(p.fgColor)
             Spacer()
 
             Picker("视图", selection: $activeTab) {
@@ -131,9 +123,9 @@ public struct SettlementWorkbenchView: View {
 
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 14) {
             YongboKpiCard(
-                title: "计件毛额（Gross + Supplement）",
+                title: "计件毛额合计",
                 value: settlementVisible ? ApiValueHelpers.formatYuan(totalPieceworkGross) : "已脱敏",
-                subtitle: "有效批次按分四舍五入合计（已剔除作废）",
+                subtitle: "有效批次基础 + 补录汇总（不含作废）",
                 sfSymbol: "yensign.circle.fill",
                 tone: .accent,
                 settings: settings
@@ -158,7 +150,7 @@ public struct SettlementWorkbenchView: View {
     }
 
     private var batchesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("结算批次与流转动作")
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14), weight: .semibold))
@@ -284,7 +276,7 @@ public struct SettlementWorkbenchView: View {
             return matchStatus && matchQ
         }
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return LazyVStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 TextField("搜索收款人 / 补录日期 / 事项…", text: $supplementSearch)
                     .textFieldStyle(.roundedBorder)
@@ -531,10 +523,7 @@ public struct SettlementWorkbenchView: View {
             triggerMissingProfileDemo(batchNo: "SET-202612-02")
             return
         }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM"
-        let month = df.string(from: Date())
+        let month = ApiValueHelpers.formatDateYM(Date())
         Task {
             do {
                 if let created = try await coordinator.facade.settlement.generateBatch(businessMonth: month) {
@@ -681,12 +670,7 @@ private struct SelfSupplementComposeSheet: View {
     @State private var orderNo: String = ""
     @State private var difficultyClass: String = "标准"
     @State private var pageCountText: String = "1"
-    @State private var supplementDate: String = {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
-        return df.string(from: Date())
-    }()
+    @State private var supplementDate: String = ApiValueHelpers.formatDateYMD(Date())
     @State private var notes: String = ""
     @State private var isSubmitting = false
 

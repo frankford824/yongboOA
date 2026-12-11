@@ -163,9 +163,9 @@ public struct AppGrantEditorView: View {
                     }
 
                     if let desc = app.levels.first(where: { $0.value == currentLevel })?.description, !desc.isEmpty {
-                        Text("当前等级说明：\(desc)")
+                        Text("当前权限：\(desc)")
                             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
-                            .foregroundStyle(p.accentColor)
+                            .foregroundStyle(p.subColor)
                     }
                 }
                 .padding(12)
@@ -183,7 +183,7 @@ public struct AppGrantEditorView: View {
                 .foregroundStyle(p.subColor)
 
             HStack {
-                Text("店铺可见范围（shop_scope_mode）")
+                Text("店铺可见范围")
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
                     .foregroundStyle(p.fgColor)
                 Spacer()
@@ -198,7 +198,7 @@ public struct AppGrantEditorView: View {
             }
 
             HStack {
-                Text("人员可见范围（people_scope）")
+                Text("人员可见范围")
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
                     .foregroundStyle(p.fgColor)
                 Spacer()
@@ -212,9 +212,9 @@ public struct AppGrantEditorView: View {
                 .frame(width: 280)
             }
 
-            Toggle("允许查看成本、毛利与净盈亏字段（can_view_cost）", isOn: $visibility.canViewCost)
+            Toggle("允许查看成本、毛利与净盈亏字段", isOn: $visibility.canViewCost)
                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
-            Toggle("允许查看计件单价与结算金额（settlement_visible）", isOn: $visibility.settlementVisible)
+            Toggle("允许查看计件单价与结算金额", isOn: $visibility.settlementVisible)
                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
         }
         .padding(16)

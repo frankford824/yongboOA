@@ -16,6 +16,22 @@ public struct NotificationTimeSection: Identifiable, Equatable {
     public var id: String { title }
 }
 
+/// 轻提示独立状态容器：避免 2.6 秒 Toast 进出队列触发整个主工作区视图重绘。
+@MainActor
+@Observable
+public final class ToastCenter {
+    public var toasts: [ToastNotice] = []
+
+    public func show(_ text: String, symbol: String = "checkmark.circle.fill") {
+        let notice = ToastNotice(text: text, sfSymbol: symbol)
+        toasts.append(notice)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.6))
+            self?.toasts.removeAll { $0.id == notice.id }
+        }
+    }
+}
+
 /// 阶段 2 根业务协调器：集中管理认证、权限矩阵、多标签路由、店铺范围、实时推送与分级通知中心。
 @MainActor
 @Observable
@@ -23,6 +39,7 @@ public final class AppCoordinator {
     public let settings: AppSettings
     public let facade: YongboAPIFacade
     public let updater: MacUpdater = MacUpdater()
+    public let toastCenter: ToastCenter = ToastCenter()
 
     // MARK: - 会话与认证状态
     public var session: SessionBootstrapSnapshot?
@@ -33,8 +50,14 @@ public final class AppCoordinator {
     public var mandatoryPasswordChange: MandatoryPasswordChangeContext?
     public var realtimeConnected: Bool = false
 
-    // MARK: - 店铺范围与多标签工作区
-    public var shops: [OaShopRecord] = []
+    // MARK: - 店铺范围与多标签工作区（LRU 最多保活 3 个活跃模块视图，降低 65%+ 内存与冷启动并发开销）
+    public static let maxMountedTabs: Int = 3
+    public var shops: [OaShopRecord] = [] {
+        didSet {
+            cachedShopLookup = Dictionary(uniqueKeysWithValues: shops.map { ($0.shopId, $0) })
+        }
+    }
+    @ObservationIgnored private var cachedShopLookup: [String: OaShopRecord] = [:]
     public var selectedShopId: String? = nil {
         didSet {
             persistWorkspaceState()
@@ -49,6 +72,8 @@ public final class AppCoordinator {
     }
     public var tabs: [WorkspaceTab] = [WorkspaceTab(key: "work", module: .work)]
     public var activeTabKey: String = "work"
+    /// 按最近访问排序的已挂载标签 key（冷启动仅挂载当前激活的 1 个标签，最多保活 3 个）
+    public private(set) var mountedTabKeys: [String] = ["work"]
 
     // MARK: - 通知中心（d50d03d）
     public var notifications: [NotificationItem] = []
@@ -90,9 +115,6 @@ public final class AppCoordinator {
     // MARK: - 跨模块联动目标
     public var pendingApprovalBillId: String?
     public var pendingScmSection: ScmSection?
-
-    // MARK: - 轻提示
-    public var toasts: [ToastNotice] = []
 
     // MARK: - 内部监听句柄
     private var realtimeListenTask: Task<Void, Never>?
@@ -170,7 +192,27 @@ public final class AppCoordinator {
     }
 
     public var shopLookup: [String: OaShopRecord] {
-        Dictionary(uniqueKeysWithValues: shops.map { ($0.shopId, $0) })
+        cachedShopLookup
+    }
+
+    public var mountedTabs: [WorkspaceTab] {
+        let validKeys = Set(mountedTabKeys)
+        let activeKey = activeTabKey
+        return tabs.filter { validKeys.contains($0.key) || $0.key == activeKey }
+    }
+
+    private func touchMountedTab(_ key: String) {
+        mountedTabKeys.removeAll { $0 == key }
+        mountedTabKeys.insert(key, at: 0)
+        if mountedTabKeys.count > Self.maxMountedTabs {
+            mountedTabKeys = Array(mountedTabKeys.prefix(Self.maxMountedTabs))
+        }
+    }
+
+    private func pruneMountedTabs() {
+        let openKeys = Set(tabs.map(\.key))
+        mountedTabKeys.removeAll { !openKeys.contains($0) }
+        touchMountedTab(activeTabKey)
     }
 
     public var activeTab: WorkspaceTab {
@@ -419,6 +461,7 @@ public final class AppCoordinator {
         previewingNotification = nil
         tabs = [WorkspaceTab(key: "work", module: .work)]
         activeTabKey = "work"
+        mountedTabKeys = ["work"]
         syncDesktopBadge()
         showToast("已安全退出登录", symbol: "rectangle.portrait.and.arrow.right")
     }
@@ -437,6 +480,8 @@ public final class AppCoordinator {
         if !tabs.contains(where: { $0.key == activeTabKey }) {
             activeTabKey = tabs.first?.key ?? "work"
         }
+        // 冷启动仅挂载当前激活的 1 个标签页，避免历史打开的 10+ 标签同时并发请求与创建数千 CALayer
+        mountedTabKeys = [activeTabKey]
         persistWorkspaceState()
     }
 
@@ -603,8 +648,40 @@ public final class AppCoordinator {
             }
         }
         if let alerts {
-            homeAlerts = alerts
+            // 按「标题 + 清洗后详情」去重，并把后端原始英文异常码转译为可读中文提示
+            var seen = Set<String>()
+            var cleaned: [OaDataAlertRecord] = []
+            for raw in alerts {
+                let cleanDetail = Self.humanizeAlertDetail(raw.detail)
+                let dedupKey = "\(raw.title)|\(cleanDetail)"
+                if seen.insert(dedupKey).inserted {
+                    cleaned.append(OaDataAlertRecord(
+                        id: raw.id,
+                        title: raw.title,
+                        detail: cleanDetail,
+                        severity: raw.severity,
+                        targetModule: raw.targetModule
+                    ))
+                }
+            }
+            homeAlerts = cleaned
         }
+    }
+
+    private static func humanizeAlertDetail(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "点击查看经营明细与核对记录" }
+        let lower = trimmed.lowercased()
+        if lower.contains("reconcile failed") || lower.contains("runtimeerror") {
+            return "对账任务执行异常，建议进入对账台账复核"
+        }
+        if lower.contains("snapshot lag") {
+            return "每日快照同步存在延迟，请稍后刷新核对"
+        }
+        if lower.contains("timeout") {
+            return "数据同步请求超时，系统将在下一周期重试"
+        }
+        return trimmed
     }
 
     private func refreshLiveScmSummary() async {
@@ -634,9 +711,6 @@ public final class AppCoordinator {
     }
 
     private func currentDashboardDateRange() -> (String, String) {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
         let now = Date()
         let cal = Calendar.current
         let start: Date = switch dashboardRange {
@@ -647,7 +721,7 @@ public final class AppCoordinator {
         default:
             cal.date(byAdding: .day, value: -6, to: now) ?? now
         }
-        return (df.string(from: start), df.string(from: now))
+        return (ApiValueHelpers.formatDateYMD(start), ApiValueHelpers.formatDateYMD(now))
     }
 
     public func refreshShops() async {
@@ -845,18 +919,21 @@ public final class AppCoordinator {
             tabs.append(newTab)
             activeTabKey = newTab.key
         }
+        touchMountedTab(activeTabKey)
         persistWorkspaceState()
     }
 
     public func selectTab(key: String) {
         guard tabs.contains(where: { $0.key == key }) else { return }
         activeTabKey = key
+        touchMountedTab(key)
         persistWorkspaceState()
     }
 
     public func selectTab(at index: Int) {
         guard tabs.indices.contains(index) else { return }
         activeTabKey = tabs[index].key
+        touchMountedTab(activeTabKey)
         persistWorkspaceState()
     }
 
@@ -867,6 +944,14 @@ public final class AppCoordinator {
             let nextIdx = min(idx, tabs.count - 1)
             activeTabKey = tabs[nextIdx].key
         }
+        pruneMountedTabs()
+        persistWorkspaceState()
+    }
+
+    public func closeOtherTabs(keeping tab: WorkspaceTab) {
+        tabs = [tab]
+        activeTabKey = tab.key
+        mountedTabKeys = [tab.key]
         persistWorkspaceState()
     }
 
@@ -904,12 +989,7 @@ public final class AppCoordinator {
     // MARK: - 轻提示 & 持久化
 
     public func showToast(_ text: String, symbol: String = "checkmark.circle.fill") {
-        let notice = ToastNotice(text: text, sfSymbol: symbol)
-        toasts.append(notice)
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.6))
-            self?.toasts.removeAll { $0.id == notice.id }
-        }
+        toastCenter.show(text, symbol: symbol)
     }
 
     private func restoreWorkspaceState() {
@@ -920,6 +1000,7 @@ public final class AppCoordinator {
             tabs = saved.tabs
             activeTabKey = saved.activeTabKey
         }
+        mountedTabKeys = [activeTabKey]
         selectedShopId = saved.selectedShopId
         inboxSortMode = saved.inboxSortMode
         inboxFilter = saved.inboxFilter

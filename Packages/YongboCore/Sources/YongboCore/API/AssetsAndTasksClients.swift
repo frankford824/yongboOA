@@ -919,10 +919,7 @@ public struct TaskAndAssetClient: Sendable {
             let items: [SubItem]
         }
 
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM"
-        let bizMonth = df.string(from: Date())
+        let bizMonth = ApiValueHelpers.formatDateYM(Date())
         let batchId = UUID().uuidString
 
         let groups = DriveUploadPlanner.groupByTopLevelWork(candidates)

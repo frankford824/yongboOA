@@ -10,7 +10,7 @@ public struct ImView: View {
     @State private var messagesByConv: [String: [ImMessageDTO]] = [:]
     @State private var searchText: String = ""
     @State private var draftText: String = ""
-    @State private var showQuickLookup: Bool = true
+    @State private var showQuickLookup: Bool = false
     @State private var showEmojiPopover: Bool = false
     @State private var previewRequest: NativeMediaPreviewRequest?
 

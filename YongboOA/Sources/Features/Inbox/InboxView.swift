@@ -71,20 +71,15 @@ public struct InboxView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text("通知中心")
-                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(20), weight: .bold))
-                        .foregroundStyle(p.fgColor)
-                    if coordinator.unreadNotificationCount > 0 {
-                        YongboStatusPill("\(coordinator.unreadNotificationCount) 条未读", tone: .bad, settings: settings)
-                    } else {
-                        YongboStatusPill("全部已读", tone: .good, settings: settings)
-                    }
+            HStack(spacing: 8) {
+                Text("通知中心")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
+                    .foregroundStyle(p.fgColor)
+                if coordinator.unreadNotificationCount > 0 {
+                    YongboStatusPill("\(coordinator.unreadNotificationCount) 条未读", tone: .bad, settings: settings)
+                } else {
+                    YongboStatusPill("全部已读", tone: .good, settings: settings)
                 }
-                Text("聚合主站协作、财务审批与资产计件三路通知，点击任意条目先预览详情再跳转模块")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                    .foregroundStyle(p.mutedColor)
             }
 
             Spacer()

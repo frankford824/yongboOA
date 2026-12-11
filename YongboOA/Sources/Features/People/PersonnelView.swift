@@ -84,13 +84,13 @@ public struct PersonnelView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
                 Text("组织与人员")
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
                     .foregroundStyle(p.fgColor)
-                Text("组织花名册、店铺责任绑定、外包定级档案、入职审批与 8 大应用授权管理")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                    .foregroundStyle(p.mutedColor)
+                if !people.isEmpty {
+                    YongboStatusPill("\(people.count.formatted()) 人", tone: .neutral, settings: settings)
+                }
             }
             Spacer()
             Picker("详情页签", selection: $detailTab) {

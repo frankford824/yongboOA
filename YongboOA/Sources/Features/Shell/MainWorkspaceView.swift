@@ -27,8 +27,10 @@ public struct MainWorkspaceView: View {
                 .frame(width: 1)
 
             VStack(spacing: 0) {
-                tabStripBar
-                Rectangle().fill(p.lineColor).frame(height: 1)
+                if coordinator.tabs.count > 1 {
+                    tabStripBar
+                    Rectangle().fill(p.lineColor).frame(height: 1)
+                }
                 detailContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Rectangle().fill(p.lineColor).frame(height: 1)
@@ -376,8 +378,7 @@ public struct MainWorkspaceView: View {
                             onSelect: { coordinator.selectTab(key: tab.key) },
                             onClose: { coordinator.closeTab(key: tab.key) },
                             onCloseOthers: {
-                                coordinator.tabs = [tab]
-                                coordinator.selectTab(key: tab.key)
+                                coordinator.closeOtherTabs(keeping: tab)
                             }
                         )
                         .id(tab.key)
@@ -401,15 +402,15 @@ public struct MainWorkspaceView: View {
         .background(p.feedColor)
     }
 
-    // MARK: - 28px 底部状态栏（对齐 Windows MainWindow 底部状态栏）
+    // MARK: - 26px 精简底部状态栏
 
     private var bottomStatusBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(coordinator.isDemoMode ? p.goldColor : (coordinator.realtimeConnected ? p.goodColor : p.mutedColor))
-                    .frame(width: 7, height: 7)
-                Text(coordinator.isDemoMode ? "离线演示模式" : (coordinator.realtimeConnected ? "实时推送已连接" : "轮询同步中"))
+                    .frame(width: 6.5, height: 6.5)
+                Text(coordinator.isDemoMode ? "离线演示" : (coordinator.realtimeConnected ? "实时已连接" : "同步中"))
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
                     .foregroundStyle(p.subColor)
             }
@@ -420,29 +421,22 @@ public struct MainWorkspaceView: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(p.mutedColor)
 
-            if coordinator.showShopScopeSelector {
-                Text("·").foregroundStyle(p.mutedColor)
-                Text("范围：\(coordinator.scopeDisplayName)")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
-                    .foregroundStyle(p.mutedColor)
-            }
-
             Spacer()
 
-            Text("⌘K 全局查找 · ⌘R 刷新 · ⌘W 关闭标签")
+            Text("⌘K 查找 · ⌘R 刷新 · ⌘W 关闭标签")
                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(10.5)))
                 .foregroundStyle(p.mutedColor)
         }
         .padding(.horizontal, 14)
-        .frame(height: 28)
+        .frame(height: 26)
         .background(p.feedColor)
     }
 
-    // MARK: - 全量 13 模块主内容路由（保持已打开标签页挂载状态，切换标签零白屏重载、保留选中与滚动位置）
+    // MARK: - LRU 有限保活主内容路由（最多同时挂载 3 个活跃模块视图，冷启动仅挂载 1 个，兼顾切页零白屏与极低内存占用）
 
     private var detailContent: some View {
         ZStack {
-            ForEach(coordinator.tabs) { tab in
+            ForEach(coordinator.mountedTabs) { tab in
                 let isActive = tab.key == coordinator.activeTabKey
                 moduleView(for: tab.module)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

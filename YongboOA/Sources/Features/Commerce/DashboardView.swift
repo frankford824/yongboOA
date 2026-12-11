@@ -25,17 +25,12 @@ public struct DashboardView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Text("经营看板")
-                                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(20), weight: .bold))
-                                .foregroundStyle(p.fgColor)
-                            YongboStatusPill(coordinator.scopeDisplayName, tone: .accent, settings: settings, icon: "storefront")
-                        }
-                        Text("聚合多平台日度销售额、订单量与店铺排行走势")
-                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                            .foregroundStyle(p.mutedColor)
+                HStack(alignment: .center) {
+                    HStack(spacing: 10) {
+                        Text("经营看板")
+                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(20), weight: .bold))
+                            .foregroundStyle(p.fgColor)
+                        YongboStatusPill(coordinator.scopeDisplayName, tone: .neutral, settings: settings, icon: "storefront")
                     }
                     Spacer()
                     Picker("周期", selection: $rangeDays) {
@@ -66,7 +61,7 @@ public struct DashboardView: View {
         let totalOrders = trendPoints.reduce(0) { $0 + $1.orders }
         let avgOrder = totalOrders > 0 ? totalSales / Double(totalOrders) : 0
 
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 14)], spacing: 14) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), spacing: 14) {
             YongboKpiCard(
                 title: "周期总销售额",
                 value: ApiValueHelpers.formatYuan(Decimal(totalSales)),
@@ -170,40 +165,75 @@ public struct DashboardView: View {
     }
 
     private var shopRankingCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("店铺销售排行")
-                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14.5), weight: .semibold))
-                .foregroundStyle(p.fgColor)
+        let topRows = Array(rankings.prefix(12))
+        let maxVal = max(topRows.map { NSDecimalNumber(decimal: $0.payableAmount.value).doubleValue }.max() ?? 1, 1)
 
-            if rankings.isEmpty {
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("店铺销售排行")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14.5), weight: .semibold))
+                    .foregroundStyle(p.fgColor)
+                Spacer()
+                if !topRows.isEmpty {
+                    Text("Top \(topRows.count)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.mutedColor)
+                }
+            }
+
+            if topRows.isEmpty {
                 Text("暂无店铺排行记录。")
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
                     .foregroundStyle(p.mutedColor)
             } else {
-                Chart(rankings.prefix(12)) { row in
-                    BarMark(
-                        x: .value("销售额", NSDecimalNumber(decimal: row.payableAmount.value).doubleValue),
-                        y: .value("店铺", row.name),
-                        height: .fixed(20)
-                    )
-                    .foregroundStyle(p.accentColor.gradient)
-                    .cornerRadius(5)
-                    .annotation(position: .trailing, spacing: 6) {
-                        Text(ApiValueHelpers.formatYuan(row.payableAmount.value))
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.subColor)
+                LazyVStack(spacing: 10) {
+                    ForEach(Array(topRows.enumerated()), id: \.element.id) { index, row in
+                        let val = NSDecimalNumber(decimal: row.payableAmount.value).doubleValue
+                        let ratio = min(max(val / maxVal, 0.04), 1.0)
+                        HStack(spacing: 12) {
+                            Text("\(index + 1)")
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(index < 3 ? p.accentColor : p.mutedColor)
+                                .frame(width: 20, alignment: .trailing)
+
+                            HStack(spacing: 6) {
+                                Text(row.name)
+                                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: index < 3 ? .semibold : .regular))
+                                    .foregroundStyle(p.fgColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if !row.platform.isEmpty && row.platform != "平台" {
+                                    Text(row.platform)
+                                        .font(MacFontCatalog.font(settings.font, size: 10))
+                                        .foregroundStyle(p.mutedColor)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(p.feedColor, in: RoundedRectangle(cornerRadius: 4))
+                                        .fixedSize()
+                                }
+                            }
+                            .frame(width: 240, alignment: .leading)
+
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(p.feedColor)
+                                        .frame(height: 12)
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(p.accentColor.opacity(index < 3 ? 0.90 : 0.65))
+                                        .frame(width: max(8, geo.size.width * ratio), height: 12)
+                                }
+                                .frame(maxHeight: .infinity, alignment: .center)
+                            }
+                            .frame(height: 20)
+
+                            Text(ApiValueHelpers.formatYuan(row.payableAmount.value))
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(p.fgColor)
+                                .frame(width: 116, alignment: .trailing)
+                        }
                     }
                 }
-                .chartYAxis {
-                    AxisMarks { _ in
-                        AxisValueLabel()
-                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
-                    }
-                }
-                .chartPlotStyle { plot in
-                    plot.padding(.trailing, 86)
-                }
-                .frame(height: CGFloat(max(180, min(rankings.count, 12) * 38)))
             }
         }
         .padding(18)
@@ -234,13 +264,10 @@ public struct DashboardView: View {
 
         isLoading = true
         defer { isLoading = false }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
         let end = Date()
         let start = Calendar.current.date(byAdding: .day, value: -rangeDays, to: end) ?? end
-        let from = df.string(from: start)
-        let to = df.string(from: end)
+        let from = ApiValueHelpers.formatDateYMD(start)
+        let to = ApiValueHelpers.formatDateYMD(end)
 
         do {
             async let sumRes = coordinator.facade.dashboard.listOrderSummary(from: from, to: to, shopId: coordinator.selectedShopId)

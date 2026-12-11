@@ -84,16 +84,11 @@ public struct ReconView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("店铺对账与盈亏")
-                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
-                        .foregroundStyle(p.fgColor)
-                    YongboStatusPill(coordinator.scopeDisplayName, tone: .accent, settings: settings, icon: "storefront")
-                }
-                Text("全量分页台账、父子行 KPI 校验、订单成本回退参考与店铺链接 P&L 多 Sheet 导出")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                    .foregroundStyle(p.mutedColor)
+            HStack(spacing: 8) {
+                Text("店铺对账与盈亏")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
+                    .foregroundStyle(p.fgColor)
+                YongboStatusPill(coordinator.scopeDisplayName, tone: .neutral, settings: settings, icon: "storefront")
             }
 
             Spacer()
@@ -188,7 +183,7 @@ public struct ReconView: View {
     }
 
     private var shopLedgerSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             if filteredShops.isEmpty {
                 YongboEmptyStateCard(
                     symbol: "scalemass",
@@ -290,7 +285,7 @@ public struct ReconView: View {
     }
 
     private var listingPnLSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             if filteredListings.isEmpty {
                 YongboEmptyStateCard(
                     symbol: "link",
@@ -428,13 +423,10 @@ public struct ReconView: View {
 
         isLoading = true
         defer { isLoading = false }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
         let end = Date()
         let start = Calendar.current.date(byAdding: .day, value: -periodDays, to: end) ?? end
-        let from = df.string(from: start)
-        let to = df.string(from: end)
+        let from = ApiValueHelpers.formatDateYMD(start)
+        let to = ApiValueHelpers.formatDateYMD(end)
 
         do {
             async let ledgerRows = coordinator.facade.dashboard.fetchAllOrderLedger(from: from, to: to, shopId: coordinator.selectedShopId)

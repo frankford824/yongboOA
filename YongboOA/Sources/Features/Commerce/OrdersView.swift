@@ -67,16 +67,11 @@ public struct OrdersView: View {
 
     private var headerToolbar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("订单与履约")
-                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
-                        .foregroundStyle(p.fgColor)
-                    YongboStatusPill(coordinator.scopeDisplayName, tone: .accent, settings: settings, icon: "storefront")
-                }
-                Text("实时同步多平台订单实付、履约状态与核验毛利（受成本可见权限控制）")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                    .foregroundStyle(p.mutedColor)
+            HStack(spacing: 8) {
+                Text("订单与履约")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
+                    .foregroundStyle(p.fgColor)
+                YongboStatusPill(coordinator.scopeDisplayName, tone: .neutral, settings: settings, icon: "storefront")
             }
 
             Spacer()
@@ -375,12 +370,9 @@ public struct OrdersView: View {
     }
 
     private func dateRangeStrings() -> (String, String) {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
         let end = Date()
         let start = Calendar.current.date(byAdding: .day, value: -rangeDays, to: end) ?? end
-        return (df.string(from: start), df.string(from: end))
+        return (ApiValueHelpers.formatDateYMD(start), ApiValueHelpers.formatDateYMD(end))
     }
 
     private func loadOrders(reset: Bool) async {

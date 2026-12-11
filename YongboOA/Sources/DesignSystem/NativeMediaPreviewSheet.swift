@@ -1,9 +1,40 @@
 import AppKit
 import AVKit
+import ImageIO
 import PDFKit
 import QuickLookUI
 import SwiftUI
 import YongboCore
+
+/// 基于 ImageIO 的安全降采样解码器：防止 15MB+ 设计原图解码为近百 MB 未压缩 RGBA 位图撑爆堆内存。
+public enum ImageDownsampler {
+    public static func decodeImage(from url: URL, maxPixelSize: Int = 2400) -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return NSImage(contentsOf: url)
+        }
+        return makeThumbnail(from: source, maxPixelSize: maxPixelSize) ?? NSImage(contentsOf: url)
+    }
+
+    public static func decodeImage(from data: Data, maxPixelSize: Int = 2400) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return NSImage(data: data)
+        }
+        return makeThumbnail(from: source, maxPixelSize: maxPixelSize) ?? NSImage(data: data)
+    }
+
+    private static func makeThumbnail(from source: CGImageSource, maxPixelSize: Int) -> NSImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    }
+}
 
 public struct NativeMediaPreviewRequest: Identifiable, Equatable, Sendable {
     public let id = UUID()
@@ -288,7 +319,9 @@ public struct NativeMediaPreviewSheet: View {
         if let local = request.localURL, FileManager.default.fileExists(atPath: local.path) {
             resolvedLocalFile = local
             if request.mediaKind == .image || request.mediaKind == .designWithPreview {
-                loadedImage = NSImage(contentsOf: local)
+                loadedImage = await Task.detached(priority: .userInitiated) {
+                    ImageDownsampler.decodeImage(from: local, maxPixelSize: 2400)
+                }.value
             }
             return
         }
@@ -298,7 +331,9 @@ public struct NativeMediaPreviewSheet: View {
             resolvedLocalFile = cachedURL
             cacheHitFromDisk = true
             if request.mediaKind == .image || request.mediaKind == .designWithPreview {
-                loadedImage = NSImage(contentsOf: cachedURL)
+                loadedImage = await Task.detached(priority: .userInitiated) {
+                    ImageDownsampler.decodeImage(from: cachedURL, maxPixelSize: 2400)
+                }.value
             }
             return
         }
@@ -314,7 +349,9 @@ public struct NativeMediaPreviewSheet: View {
                 )
                 resolvedLocalFile = saved
                 if request.mediaKind == .image || request.mediaKind == .designWithPreview {
-                    loadedImage = NSImage(data: data)
+                    loadedImage = await Task.detached(priority: .userInitiated) {
+                        ImageDownsampler.decodeImage(from: data, maxPixelSize: 2400)
+                    }.value
                 }
                 return
             } catch {

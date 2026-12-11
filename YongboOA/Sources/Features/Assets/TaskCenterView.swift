@@ -32,7 +32,7 @@ public struct TaskCenterView: View {
     @State private var loadedBundle: ResourceBundleDTO?
     @State private var taskFiles: [TaskFileEntry] = []
     @State private var taskTimeline: [TaskTimelineEntry] = []
-    @State private var previewImageData: Data?
+    @State private var previewImage: NSImage?
     @State private var previewImageLoading = false
     @State private var activePreviewFile: TaskFileEntry?
     @State private var previewRequest: NativeMediaPreviewRequest?
@@ -103,20 +103,15 @@ public struct TaskCenterView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("设计任务")
-                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
-                        .foregroundStyle(p.fgColor)
-                    if let ov = overview, ov.totalCount > 0 {
-                        YongboStatusPill("共 \(ov.totalCount.formatted()) 项 · 待审 \(ov.pendingAuditCount.formatted())", tone: .accent, settings: settings)
-                    } else if !tasks.isEmpty {
-                        YongboStatusPill("\(tasks.count.formatted()) 项", tone: .neutral, settings: settings)
-                    }
+            HStack(spacing: 8) {
+                Text("设计任务")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
+                    .foregroundStyle(p.fgColor)
+                if let ov = overview, ov.totalCount > 0 {
+                    YongboStatusPill("共 \(ov.totalCount.formatted()) 项 · 待审 \(ov.pendingAuditCount.formatted())", tone: .neutral, settings: settings)
+                } else if !tasks.isEmpty {
+                    YongboStatusPill("\(tasks.count.formatted()) 项", tone: .neutral, settings: settings)
                 }
-                Text("直连设计任务中心 · 实况稿件预览、资源组文件管理与审稿流转时间线")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                    .foregroundStyle(p.mutedColor)
             }
 
             Spacer()
@@ -390,7 +385,7 @@ public struct TaskCenterView: View {
                     .fill(p.feedColor)
                     .frame(height: 260)
 
-                if let data = previewImageData, let nsImage = NSImage(data: data) {
+                if let nsImage = previewImage {
                     Image(nsImage: nsImage)
                         .resizable()
                         .scaledToFit()
@@ -655,7 +650,7 @@ public struct TaskCenterView: View {
         loadedBundle = nil
         taskFiles = []
         taskTimeline = []
-        previewImageData = nil
+        previewImage = nil
         activePreviewFile = nil
     }
 
@@ -719,7 +714,12 @@ public struct TaskCenterView: View {
 
         let cacheKey = "task-thumb-\(file.taskAssetId ?? 0)-\(file.name)"
         if let cached = await LocalMediaCache.shared.thumb(forKey: cacheKey) {
-            previewImageData = cached
+            let decoded = await Task.detached(priority: .userInitiated) {
+                ImageDownsampler.decodeImage(from: cached, maxPixelSize: 1200)
+            }.value
+            if selectedTask?.id == taskId {
+                previewImage = decoded
+            }
             return
         }
 
@@ -732,8 +732,11 @@ public struct TaskCenterView: View {
         guard let urlStr, !urlStr.isEmpty else { return }
         if let data = try? await coordinator.facade.tasks.downloadBytes(urlString: urlStr), !data.isEmpty {
             await LocalMediaCache.shared.putThumb(key: cacheKey, data: data)
+            let decoded = await Task.detached(priority: .userInitiated) {
+                ImageDownsampler.decodeImage(from: data, maxPixelSize: 1200)
+            }.value
             if selectedTask?.id == taskId {
-                previewImageData = data
+                previewImage = decoded
             }
         }
     }

@@ -806,11 +806,28 @@ enum DateFormatting {
         format(date, pattern: "yyyy-MM-dd HH:mm:ss", timeZone: timeZone)
     }
 
+    private final class CacheBox: @unchecked Sendable {
+        let lock = NSLock()
+        var formatters: [String: DateFormatter] = [:]
+    }
+
+    private static let box = CacheBox()
+
     private static func format(_ date: Date, pattern: String, timeZone: TimeZone) -> String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.timeZone = timeZone
-        df.dateFormat = pattern
+        let key = "\(pattern)|\(timeZone.identifier)"
+        box.lock.lock()
+        defer { box.lock.unlock() }
+        let df: DateFormatter
+        if let existing = box.formatters[key] {
+            df = existing
+        } else {
+            let created = DateFormatter()
+            created.locale = Locale(identifier: "en_US_POSIX")
+            created.timeZone = timeZone
+            created.dateFormat = pattern
+            box.formatters[key] = created
+            df = created
+        }
         return df.string(from: date)
     }
 }

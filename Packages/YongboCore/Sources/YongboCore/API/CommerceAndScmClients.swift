@@ -1308,11 +1308,8 @@ public struct ScmClient: Sendable {
     public func listGenericSection(_ section: ScmSection, query: String? = nil, shopId: String? = nil, sku: String? = nil) async throws -> [ScmGenericRowDTO] {
         let endpoint = "/oa-api/scm/\(section.rawValue)"
 
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
         let today = Date()
-        let toStr = df.string(from: today)
+        let toStr = ApiValueHelpers.formatDateYMD(today)
         let daysBack: Int = switch section {
         case .allocations: 14
         case .purchaseOrderList: 7
@@ -1320,7 +1317,7 @@ public struct ScmClient: Sendable {
         default: 0
         }
         let fromStr: String? = daysBack > 0
-            ? df.string(from: Calendar.current.date(byAdding: .day, value: -daysBack, to: today) ?? today)
+            ? ApiValueHelpers.formatDateYMD(Calendar.current.date(byAdding: .day, value: -daysBack, to: today) ?? today)
             : nil
 
         var params: [(String, String?)] = [("limit", "50")]

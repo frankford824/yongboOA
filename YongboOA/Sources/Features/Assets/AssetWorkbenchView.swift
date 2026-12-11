@@ -140,12 +140,9 @@ public struct AssetWorkbenchView: View {
                     Text(mode.title)
                         .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
                         .foregroundStyle(p.fgColor)
-                    YongboStatusPill(
-                        settings.lanMediaAccelerationEnabled ? "内网 NAS 加速" : "云端直连",
-                        tone: settings.lanMediaAccelerationEnabled ? .good : .accent,
-                        settings: settings,
-                        icon: settings.lanMediaAccelerationEnabled ? "bolt.horizontal.fill" : "icloud.fill"
-                    )
+                    if settings.lanMediaAccelerationEnabled {
+                        YongboStatusPill("内网加速", tone: .good, settings: settings, icon: "bolt.horizontal.fill")
+                    }
                 }
                 Text(breadcrumbPath)
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
@@ -611,10 +608,13 @@ public struct AssetWorkbenchView: View {
     }
 
     private func sourceLabel(_ src: String) -> String {
-        switch src {
+        switch src.lowercased() {
         case "client_upload": "客户端直传"
-        case "self_supplement": "员工自助补录"
+        case "normal_upload": "常规上传"
+        case "self_supplement", "supplement": "员工自助补录"
         case "task_archive": "任务归档"
+        case "external": "外部导入"
+        case "": "—"
         default: src
         }
     }

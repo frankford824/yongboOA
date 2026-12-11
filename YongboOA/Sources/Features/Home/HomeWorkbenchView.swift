@@ -38,10 +38,7 @@ public struct HomeWorkbenchView: View {
     }
 
     private var zhDateString: String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "zh_CN")
-        df.dateFormat = "今天 M 月 d 日 · EEEE"
-        return df.string(from: Date())
+        ApiValueHelpers.formatZhToday()
     }
 
     private var greetFocus: String {
@@ -106,13 +103,10 @@ public struct HomeWorkbenchView: View {
                     if canDelivery || canSettle {
                         deliverySettleCard
                     }
-
-                    // 6. 我的工作台应用（收置底部，避免与左侧导航重复挤占首屏）
-                    appLauncherCard(isNarrow: isNarrow)
                 }
                 .padding(.horizontal, 30)
-                .padding(.top, 24)
-                .padding(.bottom, 36)
+                .padding(.top, 22)
+                .padding(.bottom, 32)
             }
             .background(p.bgColor)
         }
@@ -202,40 +196,6 @@ public struct HomeWorkbenchView: View {
                 right
             }
         }
-    }
-
-    // MARK: - 2. 我的工作台应用启动器
-
-    private func appLauncherCard(isNarrow: Bool) -> some View {
-        let apps = OaModuleCatalog.all.filter {
-            $0.module != .work && $0.module != .inbox && coordinator.canAccess(module: $0.module)
-        }
-        let colCount = isNarrow ? 2 : 4
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
-
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("我的工作台应用")
-                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14.5), weight: .semibold))
-                .foregroundStyle(p.fgColor)
-
-            if apps.isEmpty {
-                Text("当前账号还没有额外的业务应用。")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
-                    .foregroundStyle(p.mutedColor)
-            } else {
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(apps) { app in
-                        AppLauncherTileButton(descriptor: app, settings: settings) {
-                            coordinator.openModule(app.module)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .yongboSurface(settings: settings, cornerRadius: 14)
     }
 
     // MARK: - 4. 供应链实时态势 · 全链路直达
@@ -414,23 +374,33 @@ public struct HomeWorkbenchView: View {
 
     private var approveBriefCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("等你审批")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14.5), weight: .semibold))
-                    .foregroundStyle(p.fgColor)
-                Spacer()
-                YongboGhostButton("全部审批", settings: settings) {
-                    coordinator.openModule(.approve)
-                }
-            }
-            .padding(.bottom, 6)
-
             if pendingBills.isEmpty {
-                Text("暂无待你审批的单据。")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
-                    .foregroundStyle(p.mutedColor)
-                    .padding(.vertical, 10)
+                // 无待审批时收为一行紧凑状态条，把首屏黄金空间让给高优设计任务
+                HStack(spacing: 8) {
+                    Text("等你审批")
+                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13.5), weight: .semibold))
+                        .foregroundStyle(p.fgColor)
+                    Text("暂无待办")
+                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
+                        .foregroundStyle(p.mutedColor)
+                    Spacer()
+                    YongboGhostButton("全部审批 ›", settings: settings) {
+                        coordinator.openModule(.approve)
+                    }
+                }
+                .padding(.vertical, 4)
             } else {
+                HStack {
+                    Text("等你审批")
+                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14.5), weight: .semibold))
+                        .foregroundStyle(p.fgColor)
+                    Spacer()
+                    YongboGhostButton("全部审批", settings: settings) {
+                        coordinator.openModule(.approve)
+                    }
+                }
+                .padding(.bottom, 6)
+
                 let top = Array(pendingBills.prefix(5))
                 ForEach(Array(top.enumerated()), id: \.element.id) { idx, bill in
                     HomeListRowButton(
@@ -446,8 +416,7 @@ public struct HomeWorkbenchView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.vertical, pendingBills.isEmpty ? 10 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .yongboSurface(settings: settings, cornerRadius: 14)
     }
@@ -593,41 +562,6 @@ public struct HomeWorkbenchView: View {
 }
 
 // MARK: - Home Subcomponents (Clean Hover States, Zero Overflow)
-
-private struct AppLauncherTileButton: View {
-    let descriptor: ModuleDescriptor
-    let settings: AppSettings
-    let action: () -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        let p = settings.currentPalette
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: descriptor.sfSymbol)
-                    .font(.system(size: settings.scaleUI(13.5), weight: .semibold))
-                    .foregroundStyle(p.accentFgColor)
-                    .frame(width: 18)
-                Text(descriptor.title)
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: .semibold))
-                    .foregroundStyle(p.fgColor)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 11)
-            .frame(minHeight: 40)
-            .background(isHovered ? p.feedColor : p.cardColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(isHovered ? p.lineStrongColor : p.lineColor, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help("打开\(descriptor.title)")
-    }
-}
 
 private struct HomeListRowButton: View {
     let title: String

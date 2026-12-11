@@ -75,17 +75,9 @@ public struct SupplyChainView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("供应链与库存 360°")
-                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
-                        .foregroundStyle(p.fgColor)
-                    YongboStatusPill("12 视图全景", tone: .accent, settings: settings, icon: "shippingbox.fill")
-                }
-                Text("覆盖 SKU 库存、缺货瓶颈、供应商、采购在途、BOM 拆解、组合装与商品链接映射")
-                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
-                    .foregroundStyle(p.mutedColor)
-            }
+            Text("供应链与库存")
+                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
+                .foregroundStyle(p.fgColor)
 
             Spacer()
 

@@ -938,17 +938,8 @@ public enum TaskMapper {
             return s
         }()
 
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = isoFrac.date(from: sanitized) { return d }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: sanitized) { return d }
-
-        if !sanitized.hasSuffix("Z"), !sanitized.contains("+") {
-            if let d = isoFrac.date(from: sanitized + "Z") ?? iso.date(from: sanitized + "Z") {
-                return d
-            }
+        if let d = ApiValueHelpers.parseNaiveUtcOrOffset(sanitized) {
+            return d
         }
         return nil
     }

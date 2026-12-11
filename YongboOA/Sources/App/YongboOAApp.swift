@@ -7,6 +7,15 @@ struct YongboOAApp: App {
     @NSApplicationDelegateAdaptor(YongboAppDelegate.self) private var appDelegate
     @State private var coordinator = AppCoordinator()
 
+    init() {
+        // 限制全局 URLCache 内存占用，避免大图预览与接口响应无限滞留堆内存
+        URLCache.shared = URLCache(
+            memoryCapacity: 16 * 1024 * 1024,
+            diskCapacity: 64 * 1024 * 1024,
+            directory: nil
+        )
+    }
+
     var body: some Scene {
         WindowGroup("永箔工作台", id: "main") {
             RootWindowView(coordinator: coordinator, appDelegate: appDelegate)
@@ -128,7 +137,7 @@ private struct RootWindowView: View {
                 }
             }
 
-            ToastOverlayView(toasts: coordinator.toasts, settings: coordinator.settings)
+            ToastOverlayHost(toastCenter: coordinator.toastCenter, settings: coordinator.settings)
         }
         .onAppear {
             appDelegate.shouldMinimizeToMenuBarOnClose = { [settings = coordinator.settings] in
@@ -142,5 +151,14 @@ private struct RootWindowView: View {
         .sheet(isPresented: Bindable(coordinator.updater).isDialogPresented) {
             UpdateDialogView(updater: coordinator.updater, settings: coordinator.settings)
         }
+    }
+}
+
+private struct ToastOverlayHost: View {
+    let toastCenter: ToastCenter
+    let settings: AppSettings
+
+    var body: some View {
+        ToastOverlayView(toasts: toastCenter.toasts, settings: settings)
     }
 }

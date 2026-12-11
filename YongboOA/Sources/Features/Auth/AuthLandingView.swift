@@ -38,10 +38,7 @@ public struct AuthLandingView: View {
     }
 
     private var editorialDateString: String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy · MM · dd"
-        return df.string(from: Date())
+        ApiValueHelpers.formatDateYMD(Date()).replacingOccurrences(of: "-", with: " · ")
     }
 
     public var body: some View {
