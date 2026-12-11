@@ -177,10 +177,7 @@ public struct SettingsView: View {
     private var aboutTab: some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: "building.2.crop.circle.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(settings.currentPalette.accentColor)
-                .symbolRenderingMode(.hierarchical)
+            YongboBrandMark(size: 60)
 
             Text("永箔工作台")
                 .font(.title2.bold())

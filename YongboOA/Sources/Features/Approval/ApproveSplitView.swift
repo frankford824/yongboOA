@@ -70,6 +70,18 @@ public struct ApproveSplitView: View {
             }
         }
         .background(p.bgColor)
+        .onAppear {
+            if let pendingId = coordinator.pendingApprovalBillId {
+                selectedId = pendingId
+                coordinator.pendingApprovalBillId = nil
+            }
+        }
+        .onChange(of: coordinator.pendingApprovalBillId) { _, newId in
+            if let newId {
+                selectedId = newId
+                coordinator.pendingApprovalBillId = nil
+            }
+        }
         .task(id: "\(scope.rawValue)-\(coordinator.isDemoMode)") {
             await loadDocuments()
         }
@@ -305,7 +317,9 @@ public struct ApproveSplitView: View {
                 OaFinanceDocumentDTO(id: "F-1202-012", kind: "purchase", title: "十二月 300g 艺术棉纸采购", applicantName: "林禾", department: "设计一组", amountCents: 276000, state: "waiting_payment", categoryName: "物料采购", payeeName: "杭州永昌纸业有限公司", payeeAccount: "33001616727053011223", bankName: "中国建设银行杭州西湖支行", note: "300g 艺术棉纸与哑膜打样备料", createdAt: "2026-12-09 15:40"),
                 OaFinanceDocumentDTO(id: "F-1201-006", kind: "reimburse", title: "花间设计店样品顺丰快递", applicantName: "沈青", department: "设计二组", amountCents: 9600, state: "paid", categoryName: "物流快递", payeeName: "沈青", payeeAccount: "138****9921（支付宝）", bankName: "支付宝", note: "寄往花间设计店门头打样样稿", createdAt: "2026-12-08 09:15")
             ]
-            selectedId = documents.first?.id
+            if selectedId == nil || !documents.contains(where: { $0.id == selectedId }) {
+                selectedId = documents.first?.id
+            }
             return
         }
 
@@ -314,7 +328,9 @@ public struct ApproveSplitView: View {
         do {
             let page = try await coordinator.facade.finance.listDocuments(scope: scope.apiScope)
             documents = page.items
-            selectedId = documents.first?.id
+            if selectedId == nil || !documents.contains(where: { $0.id == selectedId }) {
+                selectedId = documents.first?.id
+            }
         } catch {
             coordinator.showToast("审批列表拉取失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
         }

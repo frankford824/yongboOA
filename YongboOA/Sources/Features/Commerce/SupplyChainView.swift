@@ -31,6 +31,18 @@ public struct SupplyChainView: View {
             }
         }
         .background(p.bgColor)
+        .onAppear {
+            if let pending = coordinator.pendingScmSection {
+                activeSection = pending
+                coordinator.pendingScmSection = nil
+            }
+        }
+        .onChange(of: coordinator.pendingScmSection) { _, newValue in
+            if let newValue {
+                activeSection = newValue
+                coordinator.pendingScmSection = nil
+            }
+        }
         .task(id: "\(activeSection.rawValue)-\(coordinator.selectedShopId ?? "all")-\(coordinator.isDemoMode)") {
             await loadSection()
         }

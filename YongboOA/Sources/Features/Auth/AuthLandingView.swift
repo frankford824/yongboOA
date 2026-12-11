@@ -86,15 +86,7 @@ public struct AuthLandingView: View {
 
     private var brandShowcaseColumn: some View {
         VStack(alignment: .leading, spacing: 18) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(p.accentSoftColor)
-                    .frame(width: 68, height: 68)
-                Image(systemName: "building.2.crop.circle.fill")
-                    .font(.system(size: 38))
-                    .foregroundStyle(p.accentColor)
-                    .symbolRenderingMode(.hierarchical)
-            }
+            YongboBrandMark(size: 62)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("永箔工作台")

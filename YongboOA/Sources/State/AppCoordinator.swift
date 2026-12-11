@@ -36,7 +36,16 @@ public final class AppCoordinator {
     // MARK: - 店铺范围与多标签工作区
     public var shops: [OaShopRecord] = []
     public var selectedShopId: String? = nil {
-        didSet { persistWorkspaceState() }
+        didSet {
+            persistWorkspaceState()
+            if !isRestoringWorkspace && isAuthenticated {
+                if isDemoMode {
+                    populateDemoHomeAnalytics()
+                } else {
+                    Task { await refreshHomeDashboardData() }
+                }
+            }
+        }
     }
     public var tabs: [WorkspaceTab] = [WorkspaceTab(key: "work", module: .work)]
     public var activeTabKey: String = "work"
@@ -62,10 +71,25 @@ public final class AppCoordinator {
     public var isSearchingGlobal: Bool = false
     public var globalSearchResponse: GlobalSearchResponseDTO?
 
-    // MARK: - 首页摘要数据（阶段 2 演示/实况共用容器，阶段 3~6 接入全量接口）
+    // MARK: - 首页摘要数据（对齐 Windows HomeWorkbenchView.cs 全量数据契约）
+    public var dashboardRange: String = "week" // today | week | month
     public var homeTasks: [DesignTask] = []
     public var homeBills: [ApprovalBill] = []
     public var homeAlerts: [OaDataAlertRecord] = []
+    public var homeRankings: [OaOrderRankingRowDTO] = []
+    public var dashboardMetrics: [HomeMetricItem] = []
+    public var settlementMetrics: [HomeMetricItem] = []
+    public var scmTransferCount: Int = 0
+    public var scmExpediteCount: Int = 0
+    public var scmUrgentCount: Int = 0
+    public var scmOverstockCount: Int = 0
+    public var scmFreshnessLabel: String = ""
+    public var scmFreshnessIsStale: Bool = false
+    public var isRefreshingHome: Bool = false
+
+    // MARK: - 跨模块联动目标
+    public var pendingApprovalBillId: String?
+    public var pendingScmSection: ScmSection?
 
     // MARK: - 轻提示
     public var toasts: [ToastNotice] = []
@@ -283,8 +307,82 @@ public final class AppCoordinator {
         knownUnreadIds = Set(notifications.filter { !$0.isRead }.map(\.id))
         hasInitialNotificationSnapshot = true
         applyAuthenticatedSession(demoSession, demo: true)
+        populateDemoHomeAnalytics()
         syncDesktopBadge()
         showToast("已进入离线演示（\(demoSession.user.department ?? "管理层")）", symbol: "sparkles")
+    }
+
+    private func populateDemoHomeAnalytics() {
+        let multiplier: Decimal = switch dashboardRange {
+        case "today": Decimal(string: "0.14")!
+        case "month": Decimal(string: "3.85")!
+        default: Decimal(1)
+        }
+        let rangeLabel = switch dashboardRange {
+        case "today": "今日实时"
+        case "month": "2026-12-01 ~ 12-11"
+        default: "近 7 天累计"
+        }
+
+        let sales = PieceworkMoneyMath.roundToCent(Decimal(282100) * multiplier)
+        let ordersCount = max(12, Int(NSDecimalNumber(decimal: Decimal(651) * multiplier).intValue))
+        let cost = PieceworkMoneyMath.roundToCent(Decimal(98420) * multiplier)
+        let gross = sales - cost
+        let costPct = sales > 0 ? NSDecimalNumber(decimal: (cost / sales) * 100).doubleValue : 0
+        let grossPct = sales > 0 ? NSDecimalNumber(decimal: (gross / sales) * 100).doubleValue : 0
+
+        dashboardMetrics = [
+            HomeMetricItem(label: "销售额", value: ApiValueHelpers.formatYuan(sales), sub: rangeLabel, goldTop: true),
+            HomeMetricItem(label: "有效订单", value: "\(ordersCount)", sub: dashboardRange == "today" ? "覆盖 1 天" : (dashboardRange == "month" ? "覆盖 11 天" : "覆盖 7 天")),
+            HomeMetricItem(label: "已核实成本", value: ApiValueHelpers.formatYuan(cost), sub: String(format: "成本率 %.1f%%", costPct)),
+            HomeMetricItem(label: "核实毛利", value: ApiValueHelpers.formatYuan(gross), sub: String(format: "毛利率 %.1f%%", grossPct))
+        ]
+
+        settlementMetrics = [
+            HomeMetricItem(label: "本月已交稿件", value: "42 件", sub: "含 3 条补录", goldTop: false),
+            HomeMetricItem(label: "计件毛额（估）", value: "¥7,812.00", sub: "基础 + 补录按分汇总", goldTop: true),
+            HomeMetricItem(label: "待复核单据", value: "2 笔", sub: "审核通过自动入账", goldTop: false),
+            HomeMetricItem(label: "上期已发放", value: "¥6,940.50", sub: "2026-11 已结清", goldTop: false)
+        ]
+
+        let allRankings: [OaOrderRankingRowDTO] = [
+            OaOrderRankingRowDTO(key: "S-101", name: "山野旗舰店", platform: "天猫", orderCount: Int64(Double(312) * NSDecimalNumber(decimal: multiplier).doubleValue), payableAmount: SafeDecimal(PieceworkMoneyMath.roundToCent(Decimal(148620) * multiplier)), verifiedGross: SafeDecimal(PieceworkMoneyMath.roundToCent(Decimal(75010) * multiplier))),
+            OaOrderRankingRowDTO(key: "S-102", name: "花间设计店", platform: "淘宝", orderCount: Int64(Double(208) * NSDecimalNumber(decimal: multiplier).doubleValue), payableAmount: SafeDecimal(PieceworkMoneyMath.roundToCent(Decimal(86400) * multiplier)), verifiedGross: SafeDecimal(PieceworkMoneyMath.roundToCent(Decimal(44120) * multiplier))),
+            OaOrderRankingRowDTO(key: "S-103", name: "漫游工作室", platform: "小红书", orderCount: Int64(Double(131) * NSDecimalNumber(decimal: multiplier).doubleValue), payableAmount: SafeDecimal(PieceworkMoneyMath.roundToCent(Decimal(47080) * multiplier)), verifiedGross: SafeDecimal(PieceworkMoneyMath.roundToCent(Decimal(24150) * multiplier)))
+        ]
+        homeRankings = selectedShopId == nil ? allRankings : allRankings.filter { $0.key == selectedShopId }
+
+        scmTransferCount = 6
+        scmExpediteCount = 3
+        scmUrgentCount = 2
+        scmOverstockCount = 4
+        scmFreshnessLabel = "刚刚同步"
+        scmFreshnessIsStale = false
+    }
+
+    public func setDashboardRange(_ range: String) {
+        guard dashboardRange != range else { return }
+        dashboardRange = range
+        if isDemoMode {
+            populateDemoHomeAnalytics()
+        } else {
+            Task { await refreshHomeDashboardData() }
+        }
+    }
+
+    public func openShopOrders(shopId: String) {
+        selectedShopId = shopId
+        openModule(.orders)
+    }
+
+    public func openScmSection(_ section: ScmSection) {
+        pendingScmSection = section
+        openModule(.goods)
+    }
+
+    public func openApprovalBill(id: String) {
+        pendingApprovalBillId = id
+        openModule(.approve)
     }
 
     public func switchDemoPreset(_ presetCode: String) {
@@ -351,19 +449,100 @@ public final class AppCoordinator {
     private func bootstrapLiveWorkspace() async {
         async let shopsLoad: Void = refreshShops()
         async let notifLoad: Void = refreshNotifications()
-        _ = await (shopsLoad, notifLoad)
+        async let homeLoad: Void = refreshHomeDashboardData()
+        _ = await (shopsLoad, notifLoad, homeLoad)
         startRealtime()
     }
 
     public func refreshCurrentContext() async {
         if isDemoMode {
+            populateDemoHomeAnalytics()
             bellWiggleTrigger += 1
-            showToast("演示数据已刷新", symbol: "arrow.clockwise")
+            showToast("工作台数据已刷新", symbol: "arrow.clockwise")
             return
         }
-        await refreshShops()
-        await refreshNotifications()
+        async let s: Void = refreshShops()
+        async let n: Void = refreshNotifications()
+        async let h: Void = refreshHomeDashboardData()
+        _ = await (s, n, h)
         showToast("工作区数据已同步", symbol: "checkmark.circle.fill")
+    }
+
+    public func refreshHomeDashboardData() async {
+        guard isLiveConnected else { return }
+        isRefreshingHome = true
+        defer { isRefreshingHome = false }
+
+        let (from, to) = currentDashboardDateRange()
+
+        if grants.isGranted(AppGrantCodes.commerceOrders) {
+            async let sumRes = try? facade.dashboard.listOrderSummary(from: from, to: to, shopId: selectedShopId)
+            async let rankRes = try? facade.dashboard.listOrderRankings(from: from, to: to, shopId: selectedShopId)
+            if let summary = await sumRes {
+                let totalRev = summary.rows.reduce(Decimal(0)) { $0 + $1.payableAmount.value }
+                let totalOrd = summary.rows.reduce(0) { $0 + Int(NSDecimalNumber(decimal: $1.orderCount.value).intValue) }
+                let totalCost = summary.rows.reduce(Decimal(0)) { $0 + $1.costVerifiedTotal.value }
+                let totalGross = summary.rows.reduce(Decimal(0)) { $0 + $1.verifiedGross.value }
+                let uniqueDays = Set(summary.rows.map(\.day)).count
+                let costRate = totalRev > 0 ? String(format: "成本率 %.1f%%", NSDecimalNumber(decimal: (totalCost / totalRev) * 100).doubleValue) : "—"
+                let grossRate = totalRev > 0 ? String(format: "毛利率 %.1f%%", NSDecimalNumber(decimal: (totalGross / totalRev) * 100).doubleValue) : "—"
+                dashboardMetrics = [
+                    HomeMetricItem(label: "销售额", value: ApiValueHelpers.formatYuan(totalRev), sub: "\(from) ~ \(to)", goldTop: true),
+                    HomeMetricItem(label: "有效订单", value: "\(totalOrd)", sub: "覆盖 \(uniqueDays) 天"),
+                    HomeMetricItem(label: "已核实成本", value: ApiValueHelpers.formatYuan(totalCost), sub: costRate),
+                    HomeMetricItem(label: "核实毛利", value: ApiValueHelpers.formatYuan(totalGross), sub: grossRate)
+                ]
+            }
+            if let rankings = await rankRes {
+                homeRankings = rankings.rows
+            }
+        }
+
+        if grants.isGranted(AppGrantCodes.financeApproval) {
+            if let page = try? await facade.finance.listDocuments(scope: "todo", limit: 10) {
+                homeBills = page.items.map {
+                    ApprovalBill(
+                        id: $0.id,
+                        itemKind: $0.kind,
+                        title: $0.title,
+                        applicant: $0.applicantName,
+                        amount: ApiValueHelpers.formatCents($0.amountCents).replacingOccurrences(of: "¥", with: ""),
+                        amountCents: $0.amountCents,
+                        state: $0.displayState,
+                        rawState: $0.state,
+                        note: $0.note
+                    )
+                }
+            }
+        }
+
+        if grants.isGranted(AppGrantCodes.scmInventory) {
+            if let skus = try? await facade.scm.listSkus(limit: 100) {
+                let low = skus.rows.filter { $0.availableQty < $0.safetyStock }
+                scmUrgentCount = low.count
+                scmExpediteCount = skus.rows.filter { $0.onOrderQty > 0 && $0.daysOfSupply.value < 10 }.count
+                scmTransferCount = skus.rows.filter { $0.availableQty > $0.safetyStock * 2 }.count
+                scmFreshnessLabel = "实时已同步"
+                scmFreshnessIsStale = skus.stale
+            }
+        }
+    }
+
+    private func currentDashboardDateRange() -> (String, String) {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let now = Date()
+        let cal = Calendar.current
+        let start: Date = switch dashboardRange {
+        case "today":
+            now
+        case "month":
+            cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
+        default:
+            cal.date(byAdding: .day, value: -6, to: now) ?? now
+        }
+        return (df.string(from: start), df.string(from: now))
     }
 
     public func refreshShops() async {
