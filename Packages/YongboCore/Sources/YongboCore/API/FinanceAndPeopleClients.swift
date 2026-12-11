@@ -1045,18 +1045,42 @@ public struct PeopleClient: Sendable {
         self.transport = transport
     }
 
-    /// 1:1 对齐 Windows Personnel.cs:91：花名册真实接口是 `GET /oa-api/people/roster`。
-    public func listPeople(query: String? = nil, page: Int = 1, pageSize: Int = 100) async throws -> [OaPersonRecordDTO] {
-        struct Page: Decodable, Sendable { let items: [OaPersonRecordDTO]? }
+    /// 1:1 对齐 Windows Personnel.cs:91：花名册真实接口是 `GET /oa-api/people/roster`，服务端 `page_size` 上限为 50。
+    public func listPeoplePage(query: String? = nil, page: Int = 1, pageSize: Int = 50) async throws -> (items: [OaPersonRecordDTO], total: Int) {
+        struct Page: Decodable, Sendable {
+            let items: [OaPersonRecordDTO]?
+            let total: Int?
+        }
+        let clampedSize = min(max(pageSize, 1), 50)
         let path = YongboHTTPTransport.buildQuery("/oa-api/people/roster", parameters: [
-            ("q", query),
-            ("page", String(page)),
-            ("page_size", String(pageSize))
+            ("page", String(max(1, page))),
+            ("page_size", String(clampedSize)),
+            ("q", query)
         ])
         let resp: ApiDataEnvelope<Page> = try await transport.sendJSON(
             method: "GET", pathAndQuery: path, pathTemplate: "/oa-api/people/roster"
         )
-        return resp.data?.items ?? []
+        let items = resp.data?.items ?? []
+        return (items, resp.data?.total ?? items.count)
+    }
+
+    public func listPeople(query: String? = nil, page: Int = 1, pageSize: Int = 50) async throws -> [OaPersonRecordDTO] {
+        try await listPeoplePage(query: query, page: page, pageSize: pageSize).items
+    }
+
+    /// 1:1 对齐 Windows PersonnelView.cs:1760：按 `page_size=50` 分页拉取全量花名册（最多 10 页 = 500 人）。
+    public func listAllPeople(query: String? = nil, maxPages: Int = 10) async throws -> [OaPersonRecordDTO] {
+        var collected: [OaPersonRecordDTO] = []
+        var page = 1
+        while page <= maxPages {
+            let res = try await listPeoplePage(query: query, page: page, pageSize: 50)
+            collected.append(contentsOf: res.items)
+            if res.items.isEmpty || collected.count >= res.total || res.items.count < 50 {
+                break
+            }
+            page += 1
+        }
+        return collected
     }
 
     /// 1:1 对齐 Windows OnboardingClient.ListCasesAsync (`/oa-api/onboarding/cases`)

@@ -354,14 +354,27 @@ public struct PersonnelView: View {
         defer { isLoading = false }
 
         do {
-            async let pTask = coordinator.facade.people.listPeople(page: 1, pageSize: 200)
+            async let pTask = coordinator.facade.people.listAllPeople()
             async let obTask: [OnboardingApplicationDTO]? = try? coordinator.facade.people.listOnboardingApplications()
             let (loadedPeople, loadedOnboardings) = try await (pTask, obTask)
-            people = loadedPeople
+            let lookup = coordinator.shopLookup
+            people = loadedPeople.map { person in
+                var copy = person
+                if !copy.shopNames.isEmpty {
+                    copy.shopNames = copy.shopNames.map { raw in
+                        lookup[raw]?.shopName ?? raw
+                    }
+                }
+                return copy
+            }
             onboardings = loadedOnboardings ?? []
             if selectedPersonId == nil || !people.contains(where: { $0.id == selectedPersonId }) {
                 selectedPersonId = people.first?.id
             }
+        } catch let apiErr as YongboAPIError {
+            let detail = "[\(apiErr.statusCode) \(apiErr.errorCode)] \(apiErr.userFriendlyMessage)"
+            loadError = detail
+            coordinator.showToast("花名册加载失败：\(detail)", symbol: "exclamationmark.triangle.fill")
         } catch {
             loadError = error.localizedDescription
             coordinator.showToast("花名册加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")

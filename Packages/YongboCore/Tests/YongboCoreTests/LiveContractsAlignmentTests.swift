@@ -394,13 +394,14 @@ struct LiveContractsAlignmentTests {
         #expect(!formattedNano.contains("T"))
         #expect(!formattedNano.contains("Z"))
 
-        // 6. PeopleClient.listPeople 走 /oa-api/people/roster + ScmClient.getSkuInspectorDetails 读 wms_co_name
+        // 6. PeopleClient.listPeople 走 /oa-api/people/roster 且 page_size 不超过 50 + ScmClient.getSkuInspectorDetails 读 wms_co_name
         let facade = Self.makeMockFacade { req in
             let path = req.url?.path ?? ""
             let body: String
             if path == "/oa-api/people/roster" {
+                #expect(req.url?.query?.contains("page_size=50") == true)
                 body = """
-                { "data": { "items": [{ "id": 7, "username": "linhe", "display_name": "林禾", "department": "设计部" }] } }
+                { "data": { "items": [{ "id": 7, "username": "linhe", "name": "林禾", "department": "设计部" }], "total": 1 } }
                 """
             } else if path == "/oa-api/scm/warehouses" {
                 body = """
@@ -413,7 +414,7 @@ struct LiveContractsAlignmentTests {
             return (Data(body.utf8), resp)
         }
 
-        let people = try await facade.people.listPeople()
+        let people = try await facade.people.listAllPeople()
         #expect(people.count == 1 && people[0].displayName == "林禾")
 
         let detail = await facade.scm.getSkuInspectorDetails(sku: "-CJB-98%-")
