@@ -34,18 +34,24 @@ public struct ImView: View {
     }
 
     public var body: some View {
-        HSplitView {
+        HStack(spacing: 0) {
             conversationSidebar
-                .frame(minWidth: 230, idealWidth: 265, maxWidth: 320)
+                .frame(width: 268)
+                .frame(maxHeight: .infinity)
+
+            Rectangle().fill(p.lineColor).frame(width: 1)
 
             chatCenterPane
-                .frame(minWidth: 420)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if showQuickLookup {
+                Rectangle().fill(p.lineColor).frame(width: 1)
                 quickLookupPanel
-                    .frame(minWidth: 240, idealWidth: 280, maxWidth: 340)
+                    .frame(width: 284)
+                    .frame(maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.bgColor)
         .task {
             await loadConversationsAndCache()

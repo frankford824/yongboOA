@@ -1,6 +1,42 @@
 import Foundation
 
-// MARK: - Commerce / Orders / Recon DTOs
+// MARK: - Platform Normalization (1:1 with Windows WorkspaceStore.NormalizePlatform)
+
+public enum PlatformNormalizer {
+    public static func normalize(_ platform: String?) -> String {
+        let raw = (platform ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch raw.lowercased() {
+        case "tb", "taobao", "淘宝": return "淘宝"
+        case "tm", "tmall", "天猫": return "天猫"
+        case "pdd", "pinduoduo", "拼多多": return "拼多多"
+        case "xhs", "xiaohongshu", "小红书": return "小红书"
+        case "dy", "douyin", "抖音": return "抖音"
+        case "jd", "jingdong", "京东": return "京东"
+        case "1688", "alibaba": return "1688"
+        case "shein", "希音": return "SHEIN"
+        case "ks", "kuaishou", "快手": return "快手"
+        case "wx", "wechat", "微信", "微信小店", "视频号": return "微信小店"
+        case "": return "平台"
+        default: return raw
+        }
+    }
+
+    public static func mapOrderStatus(_ status: String?) -> String {
+        let raw = (status ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch raw.lowercased() {
+        case "sent", "shipped", "delivered": return "已发货"
+        case "waitdeliver", "wait_deliver", "pending_ship", "unshipped": return "待发货"
+        case "waitpay", "wait_pay": return "待付款"
+        case "cancelled", "canceled", "closed": return "已取消"
+        case "refunded", "returned": return "已退款"
+        case "completed", "finished", "success": return "已完成"
+        case "": return "已同步"
+        default: return raw
+        }
+    }
+}
+
+// MARK: - Commerce / Orders / Recon DTOs (aligned with origin/windows @ 6023fe7)
 
 public struct OaOrderSummaryRowDTO: Identifiable, Equatable, Sendable, Codable {
     public var day: String
@@ -12,11 +48,21 @@ public struct OaOrderSummaryRowDTO: Identifiable, Equatable, Sendable, Codable {
     public var itemPayVerifiedTotal: SafeDecimal
     public var costVerifiedTotal: SafeDecimal
     public var verifiedGross: SafeDecimal
+    public var hasVerifiedGross: Bool
     public var verifiedCoverage: SafeDecimal
     public var verifiedStatus: String?
 
     public var shopId: String { shopIdRaw?.stringValue ?? "" }
     public var id: String { "\(day)-\(shopId)-\(platform)" }
+
+    /// 1:1 对齐 Windows：payable_amount 为 0 时回退 item_pay_total
+    public var effectiveRevenue: Decimal {
+        payableAmount.value != 0 ? payableAmount.value : itemPayTotal.value
+    }
+
+    public var effectiveGross: Decimal {
+        hasVerifiedGross ? verifiedGross.value : max(Decimal(0), effectiveRevenue - costVerifiedTotal.value)
+    }
 
     enum CodingKeys: String, CodingKey {
         case day, platform
@@ -53,6 +99,7 @@ public struct OaOrderSummaryRowDTO: Identifiable, Equatable, Sendable, Codable {
         self.itemPayVerifiedTotal = itemPayVerifiedTotal
         self.costVerifiedTotal = costVerifiedTotal
         self.verifiedGross = verifiedGross
+        self.hasVerifiedGross = true
         self.verifiedCoverage = verifiedCoverage
         self.verifiedStatus = verifiedStatus
     }
@@ -67,36 +114,66 @@ public struct OaOrderSummaryRowDTO: Identifiable, Equatable, Sendable, Codable {
         itemPayTotal = (try? c.decode(SafeDecimal.self, forKey: .itemPayTotal)) ?? SafeDecimal(0)
         itemPayVerifiedTotal = (try? c.decode(SafeDecimal.self, forKey: .itemPayVerifiedTotal)) ?? SafeDecimal(0)
         costVerifiedTotal = (try? c.decode(SafeDecimal.self, forKey: .costVerifiedTotal)) ?? SafeDecimal(0)
-        verifiedGross = (try? c.decode(SafeDecimal.self, forKey: .verifiedGross)) ?? SafeDecimal(0)
+        if let vg = try? c.decodeIfPresent(SafeDecimal.self, forKey: .verifiedGross) {
+            verifiedGross = vg
+            hasVerifiedGross = true
+        } else {
+            verifiedGross = SafeDecimal(0)
+            hasVerifiedGross = false
+        }
         verifiedCoverage = (try? c.decode(SafeDecimal.self, forKey: .verifiedCoverage)) ?? SafeDecimal(0)
         verifiedStatus = try? c.decode(String.self, forKey: .verifiedStatus)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(day, forKey: .day)
+        try c.encodeIfPresent(shopIdRaw, forKey: .shopIdRaw)
+        try c.encode(platform, forKey: .platform)
+        try c.encode(orderCount, forKey: .orderCount)
+        try c.encode(payableAmount, forKey: .payableAmount)
+        try c.encode(itemPayTotal, forKey: .itemPayTotal)
+        try c.encode(itemPayVerifiedTotal, forKey: .itemPayVerifiedTotal)
+        try c.encode(costVerifiedTotal, forKey: .costVerifiedTotal)
+        try c.encode(verifiedGross, forKey: .verifiedGross)
+        try c.encode(verifiedCoverage, forKey: .verifiedCoverage)
+        try c.encodeIfPresent(verifiedStatus, forKey: .verifiedStatus)
     }
 }
 
 public struct OaOrderDetailRowDTO: Identifiable, Equatable, Sendable, Codable {
+    public var orderIdRaw: JSONValue?
     public var onlineOrderNo: String
     public var shopIdRaw: JSONValue?
     public var shopName: String
     public var platform: String
     public var orderTime: String
     public var status: String
+    public var isValid: Bool
+    public var isBrush: Bool
     public var payableAmount: SafeDecimal
+    public var collectedAmount: SafeDecimal
     public var costVerifiedTotal: SafeDecimal
     public var verifiedGross: SafeDecimal
     public var itemCount: Int
     public var buyerNick: String
 
+    public var orderId: String { orderIdRaw?.stringValue ?? onlineOrderNo }
     public var shopId: String { shopIdRaw?.stringValue ?? "" }
-    public var id: String { "\(onlineOrderNo)-\(shopId)" }
+    public var id: String { "\(orderId)-\(onlineOrderNo)-\(shopId)" }
 
     enum CodingKeys: String, CodingKey {
+        case orderIdRaw = "order_id"
         case onlineOrderNo = "online_order_no"
         case shopIdRaw = "shop_id"
         case shopName = "shop_name"
         case platform
         case orderTime = "order_time"
         case status
+        case isValid = "is_valid"
+        case isBrush = "is_brush"
         case payableAmount = "payable_amount"
+        case collectedAmount = "collected_amount"
         case costVerifiedTotal = "cost_verified_total"
         case verifiedGross = "verified_gross"
         case itemCount = "item_count"
@@ -104,25 +181,33 @@ public struct OaOrderDetailRowDTO: Identifiable, Equatable, Sendable, Codable {
     }
 
     public init(
+        orderIdRaw: JSONValue? = nil,
         onlineOrderNo: String = "",
         shopIdRaw: JSONValue? = nil,
         shopName: String = "",
         platform: String = "",
         orderTime: String = "",
         status: String = "",
+        isValid: Bool = true,
+        isBrush: Bool = false,
         payableAmount: SafeDecimal = SafeDecimal(0),
+        collectedAmount: SafeDecimal = SafeDecimal(0),
         costVerifiedTotal: SafeDecimal = SafeDecimal(0),
         verifiedGross: SafeDecimal = SafeDecimal(0),
         itemCount: Int = 0,
         buyerNick: String = ""
     ) {
+        self.orderIdRaw = orderIdRaw
         self.onlineOrderNo = onlineOrderNo
         self.shopIdRaw = shopIdRaw
         self.shopName = shopName
         self.platform = platform
         self.orderTime = orderTime
         self.status = status
+        self.isValid = isValid
+        self.isBrush = isBrush
         self.payableAmount = payableAmount
+        self.collectedAmount = collectedAmount
         self.costVerifiedTotal = costVerifiedTotal
         self.verifiedGross = verifiedGross
         self.itemCount = itemCount
@@ -131,17 +216,43 @@ public struct OaOrderDetailRowDTO: Identifiable, Equatable, Sendable, Codable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        onlineOrderNo = (try? c.decode(String.self, forKey: .onlineOrderNo)) ?? ""
+        orderIdRaw = try? c.decode(JSONValue.self, forKey: .orderIdRaw)
+        let rawNo = (try? c.decode(String.self, forKey: .onlineOrderNo)) ?? ""
+        onlineOrderNo = rawNo.isEmpty ? (orderIdRaw?.stringValue ?? "") : rawNo
         shopIdRaw = try? c.decode(JSONValue.self, forKey: .shopIdRaw)
         shopName = (try? c.decode(String.self, forKey: .shopName)) ?? ""
-        platform = (try? c.decode(String.self, forKey: .platform)) ?? ""
+        platform = PlatformNormalizer.normalize(try? c.decode(String.self, forKey: .platform))
         orderTime = (try? c.decode(String.self, forKey: .orderTime)) ?? ""
-        status = (try? c.decode(String.self, forKey: .status)) ?? ""
+        status = PlatformNormalizer.mapOrderStatus(try? c.decode(String.self, forKey: .status))
+        isValid = Self.decodeFlexBool(try? c.decode(JSONValue.self, forKey: .isValid), defaultValue: true)
+        isBrush = Self.decodeFlexBool(try? c.decode(JSONValue.self, forKey: .isBrush), defaultValue: false)
         payableAmount = (try? c.decode(SafeDecimal.self, forKey: .payableAmount)) ?? SafeDecimal(0)
+        collectedAmount = (try? c.decode(SafeDecimal.self, forKey: .collectedAmount)) ?? SafeDecimal(0)
         costVerifiedTotal = (try? c.decode(SafeDecimal.self, forKey: .costVerifiedTotal)) ?? SafeDecimal(0)
         verifiedGross = (try? c.decode(SafeDecimal.self, forKey: .verifiedGross)) ?? SafeDecimal(0)
         itemCount = (try? c.decode(Int.self, forKey: .itemCount)) ?? 0
         buyerNick = (try? c.decode(String.self, forKey: .buyerNick)) ?? ""
+    }
+
+    public func resolvedShopName(using shopLookup: [String: OaShopRecord]) -> String {
+        if !shopName.isEmpty { return shopName }
+        if let rec = shopLookup[shopId] { return rec.shopName }
+        return shopId.isEmpty ? "默认店铺" : "店铺 #\(shopId)"
+    }
+
+    private static func decodeFlexBool(_ val: JSONValue?, defaultValue: Bool) -> Bool {
+        guard let val else { return defaultValue }
+        switch val {
+        case .bool(let b): return b
+        case .int(let i): return i != 0
+        case .double(let d): return d != 0
+        case .string(let s):
+            let l = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if l == "1" || l == "true" { return true }
+            if l == "0" || l == "false" { return false }
+            return defaultValue
+        default: return defaultValue
+        }
     }
 }
 
@@ -151,6 +262,8 @@ public struct OaOrderLedgerRowDTO: Equatable, Sendable, Codable {
     public var platform: String
     public var period: String
     public var state: String
+    public var computedAt: String?
+    public var lineId: String
     public var lineName: String
     public var amount: SafeDecimal
     public var isSummary: Bool
@@ -161,6 +274,10 @@ public struct OaOrderLedgerRowDTO: Equatable, Sendable, Codable {
         case shopIdRaw = "shop_id"
         case shopName = "shop_name"
         case platform, period, state
+        case computedAt = "computed_at"
+        case lineId = "line_id"
+        case name
+        case value
         case lineName = "line_name"
         case amount
         case isSummary = "is_summary"
@@ -172,6 +289,8 @@ public struct OaOrderLedgerRowDTO: Equatable, Sendable, Codable {
         platform: String = "",
         period: String = "",
         state: String = "",
+        computedAt: String? = nil,
+        lineId: String = "",
         lineName: String = "",
         amount: SafeDecimal = SafeDecimal(0),
         isSummary: Bool = false
@@ -181,6 +300,8 @@ public struct OaOrderLedgerRowDTO: Equatable, Sendable, Codable {
         self.platform = platform
         self.period = period
         self.state = state
+        self.computedAt = computedAt
+        self.lineId = lineId
         self.lineName = lineName
         self.amount = amount
         self.isSummary = isSummary
@@ -193,9 +314,39 @@ public struct OaOrderLedgerRowDTO: Equatable, Sendable, Codable {
         platform = (try? c.decode(String.self, forKey: .platform)) ?? ""
         period = (try? c.decode(String.self, forKey: .period)) ?? ""
         state = (try? c.decode(String.self, forKey: .state)) ?? ""
-        lineName = (try? c.decode(String.self, forKey: .lineName)) ?? ""
-        amount = (try? c.decode(SafeDecimal.self, forKey: .amount)) ?? SafeDecimal(0)
-        isSummary = (try? c.decode(Bool.self, forKey: .isSummary)) ?? false
+        computedAt = try? c.decode(String.self, forKey: .computedAt)
+        lineId = (try? c.decode(String.self, forKey: .lineId)) ?? ""
+        let realName = (try? c.decode(String.self, forKey: .name)) ?? ""
+        let legacyName = (try? c.decode(String.self, forKey: .lineName)) ?? ""
+        lineName = !realName.isEmpty ? realName : (!legacyName.isEmpty ? legacyName : lineId)
+
+        if let realVal = try? c.decode(SafeDecimal.self, forKey: .value) {
+            amount = realVal
+        } else {
+            amount = (try? c.decode(SafeDecimal.self, forKey: .amount)) ?? SafeDecimal(0)
+        }
+
+        if let explicit = try? c.decode(Bool.self, forKey: .isSummary) {
+            isSummary = explicit
+        } else {
+            // 对齐 Windows：g_* 组汇总行与 net_profit 属于父级汇总行
+            let lower = lineId.lowercased()
+            isSummary = lower.hasPrefix("g_") || lower == "net_profit" || lower == "n_receipt"
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(shopIdRaw, forKey: .shopIdRaw)
+        try c.encode(shopName, forKey: .shopName)
+        try c.encode(platform, forKey: .platform)
+        try c.encode(period, forKey: .period)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(computedAt, forKey: .computedAt)
+        try c.encode(lineId, forKey: .lineId)
+        try c.encode(lineName, forKey: .name)
+        try c.encode(amount, forKey: .value)
+        try c.encode(isSummary, forKey: .isSummary)
     }
 }
 
@@ -223,6 +374,9 @@ public struct OaOrderProductRowDTO: Equatable, Sendable, Codable {
         case sku
         case productName = "product_name"
         case quantity
+        case itemPayTotal = "item_pay_total"
+        case itemPayVerifiedTotal = "item_pay_verified_total"
+        case costVerifiedTotal = "cost_verified_total"
         case salesTotal = "sales_total"
         case verifiedSalesTotal = "verified_sales_total"
         case verifiedCost = "verified_cost"
@@ -263,70 +417,147 @@ public struct OaOrderProductRowDTO: Equatable, Sendable, Codable {
         shopIdRaw = try? c.decode(JSONValue.self, forKey: .shopIdRaw)
         shopName = (try? c.decode(String.self, forKey: .shopName)) ?? ""
         platform = (try? c.decode(String.self, forKey: .platform)) ?? ""
-        shopItemId = (try? c.decode(String.self, forKey: .shopItemId)) ?? ""
+        shopItemId = (try? c.decode(JSONValue.self, forKey: .shopItemId))?.stringValue ?? ""
         sku = (try? c.decode(String.self, forKey: .sku)) ?? ""
         productName = (try? c.decode(String.self, forKey: .productName)) ?? ""
-        quantity = (try? c.decode(Int64.self, forKey: .quantity)) ?? 0
-        salesTotal = (try? c.decode(SafeDecimal.self, forKey: .salesTotal)) ?? SafeDecimal(0)
-        verifiedSalesTotal = (try? c.decode(SafeDecimal.self, forKey: .verifiedSalesTotal)) ?? SafeDecimal(0)
-        verifiedCost = (try? c.decode(SafeDecimal.self, forKey: .verifiedCost)) ?? SafeDecimal(0)
+
+        let qtyDec = (try? c.decode(SafeDecimal.self, forKey: .quantity)) ?? SafeDecimal(0)
+        quantity = NSDecimalNumber(decimal: qtyDec.value).int64Value
+
+        if let v = try? c.decode(SafeDecimal.self, forKey: .itemPayTotal) {
+            salesTotal = v
+        } else {
+            salesTotal = (try? c.decode(SafeDecimal.self, forKey: .salesTotal)) ?? SafeDecimal(0)
+        }
+        if let v = try? c.decode(SafeDecimal.self, forKey: .itemPayVerifiedTotal) {
+            verifiedSalesTotal = v
+        } else {
+            verifiedSalesTotal = (try? c.decode(SafeDecimal.self, forKey: .verifiedSalesTotal)) ?? SafeDecimal(0)
+        }
+        if let v = try? c.decode(SafeDecimal.self, forKey: .costVerifiedTotal) {
+            verifiedCost = v
+        } else {
+            verifiedCost = (try? c.decode(SafeDecimal.self, forKey: .verifiedCost)) ?? SafeDecimal(0)
+        }
         verifiedGross = (try? c.decode(SafeDecimal.self, forKey: .verifiedGross)) ?? SafeDecimal(0)
-        missingCostLines = (try? c.decode(Int64.self, forKey: .missingCostLines)) ?? 0
+
+        let missDec = (try? c.decode(SafeDecimal.self, forKey: .missingCostLines)) ?? SafeDecimal(0)
+        missingCostLines = NSDecimalNumber(decimal: missDec.value).int64Value
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(shopIdRaw, forKey: .shopIdRaw)
+        try c.encode(shopName, forKey: .shopName)
+        try c.encode(platform, forKey: .platform)
+        try c.encode(shopItemId, forKey: .shopItemId)
+        try c.encode(sku, forKey: .sku)
+        try c.encode(productName, forKey: .productName)
+        try c.encode(quantity, forKey: .quantity)
+        try c.encode(salesTotal, forKey: .itemPayTotal)
+        try c.encode(verifiedSalesTotal, forKey: .itemPayVerifiedTotal)
+        try c.encode(verifiedCost, forKey: .costVerifiedTotal)
+        try c.encode(verifiedGross, forKey: .verifiedGross)
+        try c.encode(missingCostLines, forKey: .missingCostLines)
     }
 }
 
 public struct OaOrderRankingRowDTO: Identifiable, Equatable, Sendable, Codable {
     public var key: String
+    public var shopIdRaw: JSONValue?
     public var name: String
     public var platform: String
     public var orderCount: Int64
     public var payableAmount: SafeDecimal
     public var verifiedGross: SafeDecimal
+    public var growthRate: SafeDecimal?
 
-    public var id: String { key.isEmpty ? name : key }
-
-    enum CodingKeys: String, CodingKey {
-        case key, name, platform
-        case orderCount = "order_count"
-        case payableAmount = "payable_amount"
-        case verifiedGross = "verified_gross"
+    public var shopId: String {
+        if let s = shopIdRaw?.stringValue, !s.isEmpty { return s }
+        return key
     }
 
-    public init(key: String = "", name: String = "", platform: String = "", orderCount: Int64 = 0, payableAmount: SafeDecimal = SafeDecimal(0), verifiedGross: SafeDecimal = SafeDecimal(0)) {
+    public var id: String { !shopId.isEmpty ? shopId : name }
+
+    enum CodingKeys: String, CodingKey {
+        case key, title, name, platform
+        case shopIdRaw = "shop_id"
+        case orderCount = "order_count"
+        case payableAmount = "payable_amount"
+        case itemPayTotal = "item_pay_total"
+        case verifiedGross = "verified_gross"
+        case growthRate = "growth_rate"
+    }
+
+    public init(
+        key: String = "",
+        shopIdRaw: JSONValue? = nil,
+        name: String = "",
+        platform: String = "",
+        orderCount: Int64 = 0,
+        payableAmount: SafeDecimal = SafeDecimal(0),
+        verifiedGross: SafeDecimal = SafeDecimal(0),
+        growthRate: SafeDecimal? = nil
+    ) {
         self.key = key
+        self.shopIdRaw = shopIdRaw
         self.name = name
         self.platform = platform
         self.orderCount = orderCount
         self.payableAmount = payableAmount
         self.verifiedGross = verifiedGross
+        self.growthRate = growthRate
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        key = (try? c.decode(String.self, forKey: .key)) ?? ""
-        name = (try? c.decode(String.self, forKey: .name)) ?? ""
-        platform = (try? c.decode(String.self, forKey: .platform)) ?? ""
-        orderCount = (try? c.decode(Int64.self, forKey: .orderCount)) ?? 0
-        payableAmount = (try? c.decode(SafeDecimal.self, forKey: .payableAmount)) ?? SafeDecimal(0)
+        shopIdRaw = try? c.decode(JSONValue.self, forKey: .shopIdRaw)
+        let rawKey = (try? c.decode(String.self, forKey: .key)) ?? ""
+        key = !rawKey.isEmpty ? rawKey : (shopIdRaw?.stringValue ?? "")
+        let rawTitle = (try? c.decode(String.self, forKey: .title)) ?? ""
+        let rawName = (try? c.decode(String.self, forKey: .name)) ?? ""
+        name = !rawTitle.isEmpty ? rawTitle : rawName
+        platform = PlatformNormalizer.normalize(try? c.decode(String.self, forKey: .platform))
+
+        let ordDec = (try? c.decode(SafeDecimal.self, forKey: .orderCount)) ?? SafeDecimal(0)
+        orderCount = NSDecimalNumber(decimal: ordDec.value).int64Value
+
+        let pay = (try? c.decode(SafeDecimal.self, forKey: .payableAmount)) ?? SafeDecimal(0)
+        let itemPay = (try? c.decode(SafeDecimal.self, forKey: .itemPayTotal)) ?? SafeDecimal(0)
+        payableAmount = pay.value != 0 ? pay : itemPay
         verifiedGross = (try? c.decode(SafeDecimal.self, forKey: .verifiedGross)) ?? SafeDecimal(0)
+        growthRate = try? c.decode(SafeDecimal.self, forKey: .growthRate)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(key, forKey: .key)
+        try c.encodeIfPresent(shopIdRaw, forKey: .shopIdRaw)
+        try c.encode(name, forKey: .name)
+        try c.encode(platform, forKey: .platform)
+        try c.encode(orderCount, forKey: .orderCount)
+        try c.encode(payableAmount, forKey: .payableAmount)
+        try c.encode(verifiedGross, forKey: .verifiedGross)
+        try c.encodeIfPresent(growthRate, forKey: .growthRate)
     }
 }
 
-// MARK: - Recon Aggregator (aligned with 5c267c3 & c0ea9e1)
+// MARK: - Recon Aggregator (1:1 aligned with Windows WorkspaceStore.RefreshLiveReconAsync)
 
 public enum ReconAggregator {
-    /// 聚合全量分页店铺台账，精确处理父子行 KPI 口径并叠加订单成本回退参考字段。
+    /// 聚合全量分页店铺台账，严格对齐 Windows `line_id` 父子行 KPI 口径并叠加订单成本回退参考字段。
     public static func buildShopLedger(
         rows: [OaOrderLedgerRowDTO],
-        orderSummaryRows: [OaOrderSummaryRowDTO] = []
+        orderSummaryRows: [OaOrderSummaryRowDTO] = [],
+        shopLookup: [String: OaShopRecord] = [:]
     ) -> [OaLedgerShopRecord] {
         // 按 shopId 汇总订单成本回退参考
         var orderRefByShop: [String: (sales: Decimal, cost: Decimal, gross: Decimal, verifiedSales: Decimal)] = [:]
         for s in orderSummaryRows where !s.shopId.isEmpty {
             var cur = orderRefByShop[s.shopId] ?? (0, 0, 0, 0)
-            cur.sales += s.payableAmount.value
+            cur.sales += s.effectiveRevenue
             cur.cost += s.costVerifiedTotal.value
-            cur.gross += s.verifiedGross.value
+            cur.gross += s.effectiveGross
             cur.verifiedSales += s.itemPayVerifiedTotal.value
             orderRefByShop[s.shopId] = cur
         }
@@ -338,30 +569,44 @@ public enum ReconAggregator {
             guard let first = groupRows.first else { continue }
             let lines = groupRows.map { OaLedgerLine(lineName: $0.lineName, value: $0.amount.value, isSummary: $0.isSummary) }
 
-            // 仅取父级汇总行，若无显式汇总行再按明细行分类累加，避免父子行重复计入
-            let summaryLines = lines.filter(\.isSummary)
-            let effectiveLines = summaryLines.isEmpty ? lines : summaryLines
+            func lineVal(_ id: String) -> Decimal? {
+                groupRows.first(where: { $0.lineId.caseInsensitiveCompare(id) == .orderedSame })?.amount.value
+            }
 
+            let hasStructuredLineIds = groupRows.contains { !$0.lineId.isEmpty }
             var primaryAmount: Decimal = 0
             var fulfillmentAndPromo: Decimal? = nil
             var goodsCost: Decimal? = nil
             var netProfit: Decimal? = nil
 
-            for line in effectiveLines {
-                let name = line.lineName
-                if name.contains("实收") || name.contains("收入") || name.contains("销售额") || name.contains("营业") {
-                    primaryAmount += line.value
-                } else if name.contains("履约") || name.contains("推广") || name.contains("扣费") || name.contains("佣金") {
-                    fulfillmentAndPromo = (fulfillmentAndPromo ?? 0) + line.value
-                } else if name.contains("货品成本") || name.contains("商品成本") {
-                    goodsCost = (goodsCost ?? 0) + line.value
-                } else if name.contains("净利") || name.contains("盈亏") || name.contains("毛利") {
-                    netProfit = (netProfit ?? 0) + line.value
+            if hasStructuredLineIds {
+                primaryAmount = lineVal("g_revenue") ?? lineVal("n_receipt") ?? 0
+                let ful = lineVal("g_fulfillment")
+                let promo = lineVal("g_promotion")
+                if ful != nil || promo != nil {
+                    fulfillmentAndPromo = (ful ?? 0) + (promo ?? 0)
                 }
-            }
-
-            if primaryAmount == 0, let maxLine = effectiveLines.max(by: { $0.value < $1.value }) {
-                primaryAmount = maxLine.value
+                goodsCost = lineVal("g_goods")
+                netProfit = lineVal("net_profit")
+            } else {
+                // 兼容不含 line_id 的测试/离线数据
+                let summaryLines = lines.filter(\.isSummary)
+                let effectiveLines = summaryLines.isEmpty ? lines : summaryLines
+                for line in effectiveLines {
+                    let name = line.lineName
+                    if name.contains("实收") || name.contains("收入") || name.contains("销售额") || name.contains("营业") {
+                        primaryAmount += line.value
+                    } else if name.contains("履约") || name.contains("推广") || name.contains("扣费") || name.contains("佣金") {
+                        fulfillmentAndPromo = (fulfillmentAndPromo ?? 0) + line.value
+                    } else if name.contains("货品成本") || name.contains("商品成本") {
+                        goodsCost = (goodsCost ?? 0) + line.value
+                    } else if name.contains("净利") || name.contains("盈亏") || name.contains("毛利") {
+                        netProfit = (netProfit ?? 0) + line.value
+                    }
+                }
+                if primaryAmount == 0, let maxLine = effectiveLines.max(by: { $0.value < $1.value }) {
+                    primaryAmount = maxLine.value
+                }
             }
 
             let ref = orderRefByShop[first.shopId]
@@ -371,12 +616,20 @@ public enum ReconAggregator {
                 nil
             }
 
+            let shopRec = shopLookup[first.shopId]
+            let resolvedShopName = !first.shopName.isEmpty
+                ? first.shopName
+                : (shopRec?.shopName ?? (first.shopId.isEmpty ? "默认店铺" : "店铺 #\(first.shopId)"))
+            let resolvedPlatform = !first.platform.isEmpty
+                ? PlatformNormalizer.normalize(first.platform)
+                : (shopRec?.platform ?? "平台")
+
             result.append(OaLedgerShopRecord(
                 shopId: first.shopId,
-                shopName: first.shopName.isEmpty ? first.shopId : first.shopName,
-                platform: first.platform,
+                shopName: resolvedShopName,
+                platform: resolvedPlatform,
                 period: first.period,
-                state: first.state.isEmpty ? "已对账" : first.state,
+                state: first.state.isEmpty ? "open" : first.state,
                 primaryAmount: primaryAmount,
                 fulfillmentAndPromo: fulfillmentAndPromo,
                 goodsCost: goodsCost,
@@ -389,13 +642,20 @@ public enum ReconAggregator {
             ))
         }
 
-        return result.sorted { $0.primaryAmount > $1.primaryAmount }
+        return result.sorted {
+            if $0.period != $1.period { return $0.period > $1.period }
+            return ($0.primaryAmount != 0 ? $0.primaryAmount : ($0.orderSalesTotal ?? 0)) >
+                   ($1.primaryAmount != 0 ? $1.primaryAmount : ($1.orderSalesTotal ?? 0))
+        }
     }
 
     /// 聚合成店铺链接 P&L（Listing → SKU 明细行）。
-    public static func buildListingPnL(rows: [OaOrderProductRowDTO]) -> [OaReconListingRecord] {
+    public static func buildListingPnL(
+        rows: [OaOrderProductRowDTO],
+        shopLookup: [String: OaShopRecord] = [:]
+    ) -> [OaReconListingRecord] {
         let grouped = Dictionary(grouping: rows) { row -> String in
-            let itemKey = row.shopItemId.isEmpty ? row.sku : row.shopItemId
+            let itemKey = row.shopItemId.isEmpty ? (row.sku.isEmpty ? "未关联链接" : row.sku) : row.shopItemId
             return "\(row.shopId)|\(itemKey)"
         }
 
@@ -422,7 +682,7 @@ public enum ReconAggregator {
                     : 0
                 return OaReconListingSkuLine(
                     sku: row.sku,
-                    productName: row.productName,
+                    productName: row.productName.isEmpty ? (row.sku.isEmpty ? first.shopItemId : row.sku) : row.productName,
                     quantity: row.quantity,
                     salesTotal: row.salesTotal.value,
                     verifiedSalesTotal: row.verifiedSalesTotal.value,
@@ -437,13 +697,22 @@ public enum ReconAggregator {
                 ? min(Decimal(100), (verifiedSales / sales) * 100)
                 : 0
 
+            let shopRec = shopLookup[first.shopId]
+            let resolvedShopName = !first.shopName.isEmpty
+                ? first.shopName
+                : (shopRec?.shopName ?? (first.shopId.isEmpty ? "默认店铺" : "店铺 #\(first.shopId)"))
+            let resolvedPlatform = !first.platform.isEmpty
+                ? PlatformNormalizer.normalize(first.platform)
+                : (shopRec?.platform ?? "平台")
+            let bestName = skuLines.first(where: { !$0.productName.isEmpty })?.productName ?? first.shopItemId
+
             listings.append(OaReconListingRecord(
                 key: key,
                 shopId: first.shopId,
-                shopName: first.shopName.isEmpty ? first.shopId : first.shopName,
-                platform: first.platform,
+                shopName: resolvedShopName,
+                platform: resolvedPlatform,
                 shopItemId: first.shopItemId.isEmpty ? first.sku : first.shopItemId,
-                productName: first.productName,
+                productName: bestName,
                 quantity: totalQty,
                 salesTotal: sales,
                 verifiedSalesTotal: verifiedSales,
@@ -532,9 +801,68 @@ public struct DashboardClient: Sendable {
         )
         return resp.data ?? OaOrderResultDTO()
     }
+
+    /// 1:1 对齐 Windows DashboardClient.GetDataAlertsRawAsync + ParseDataAlerts
+    public func getDataAlerts() async throws -> [OaDataAlertRecord] {
+        let raw = try await transport.sendRawJSON(
+            method: "GET", pathAndQuery: "/oa-api/data-alerts", pathTemplate: "/oa-api/data-alerts"
+        )
+        return Self.parseDataAlerts(raw)
+    }
+
+    public static func parseDataAlerts(_ rawData: Data) -> [OaDataAlertRecord] {
+        guard let root = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else { return [] }
+        let dataNode = root["data"] ?? root
+        let arr: [[String: Any]]
+        if let list = dataNode as? [[String: Any]] {
+            arr = list
+        } else if let obj = dataNode as? [String: Any] {
+            arr = (obj["items"] as? [[String: Any]])
+                ?? (obj["alerts"] as? [[String: Any]])
+                ?? (obj["rows"] as? [[String: Any]])
+                ?? []
+        } else {
+            return []
+        }
+
+        return arr.prefix(8).enumerated().map { idx, item in
+            let kind = (item["kind"] as? String) ?? ""
+            var title = (item["title"] as? String)
+                ?? (item["name"] as? String)
+                ?? (item["shop_name"] as? String)
+                ?? (item["code"] as? String)
+                ?? "数据异常提示"
+            var detail = (item["message"] as? String)
+                ?? (item["detail"] as? String)
+                ?? (item["reason"] as? String)
+                ?? ""
+
+            if kind.caseInsensitiveCompare("scm_daily_brief") == .orderedSame,
+               detail.isEmpty,
+               let detailsObj = item["details"] as? [String: Any] {
+                var parts: [String] = []
+                if let tr = detailsObj["top_transfers"] as? [Any], !tr.isEmpty {
+                    parts.append("可优先调拨 \(tr.count) 款")
+                }
+                if let bn = detailsObj["top_bottlenecks"] as? [Any], !bn.isEmpty {
+                    parts.append("材料包瓶颈 \(bn.count) 款")
+                }
+                if let so = detailsObj["top_stockouts"] as? [Any], !so.isEmpty {
+                    parts.append("紧急缺货 \(so.count) 款")
+                }
+                if !parts.isEmpty { detail = parts.joined(separator: " · ") }
+                if title == "数据异常提示" { title = "供应链 360° 每日简报" }
+            }
+
+            let rawSev = ((item["severity"] as? String) ?? (item["level"] as? String) ?? "warn").lowercased()
+            let sev = (rawSev == "critical" || rawSev == "error" || rawSev == "high") ? "critical" : "warning"
+            let target: OaModule = kind.lowercased().contains("scm") ? .goods : .recon
+            return OaDataAlertRecord(id: "alert-\(idx)-\(title)", title: title, detail: detail, severity: sev, targetModule: target)
+        }
+    }
 }
 
-// MARK: - Supply Chain 360° (SCM) DTOs & Client
+// MARK: - Supply Chain 360° (SCM) DTOs & Client (1:1 aligned with ScmDtos.cs)
 
 public enum ScmSection: String, CaseIterable, Identifiable, Sendable {
     case skus = "skus"
@@ -587,6 +915,58 @@ public enum ScmSection: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct ScmOverviewRowDTO: Equatable, Sendable, Codable {
+    public var metricGroup: String
+    public var bucketKey: String
+    public var skuCount: Int64
+    public var orderRowCount: Int64
+    public var gmv30d: SafeDecimal?
+    public var inventoryValueCny: SafeDecimal?
+    public var openPoAmountCny: SafeDecimal?
+    public var refreshedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case metricGroup = "metric_group"
+        case bucketKey = "bucket_key"
+        case skuCount = "sku_count"
+        case orderRowCount = "order_row_count"
+        case gmv30d = "gmv_30d"
+        case inventoryValueCny = "inventory_value_cny"
+        case openPoAmountCny = "open_po_amount_cny"
+        case refreshedAt = "refreshed_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        metricGroup = (try? c.decode(String.self, forKey: .metricGroup)) ?? ""
+        bucketKey = (try? c.decode(String.self, forKey: .bucketKey)) ?? ""
+        skuCount = (try? c.decode(Int64.self, forKey: .skuCount)) ?? 0
+        orderRowCount = (try? c.decode(Int64.self, forKey: .orderRowCount)) ?? 0
+        gmv30d = try? c.decode(SafeDecimal.self, forKey: .gmv30d)
+        inventoryValueCny = try? c.decode(SafeDecimal.self, forKey: .inventoryValueCny)
+        openPoAmountCny = try? c.decode(SafeDecimal.self, forKey: .openPoAmountCny)
+        refreshedAt = try? c.decode(String.self, forKey: .refreshedAt)
+    }
+}
+
+public struct ScmFreshnessRowDTO: Equatable, Sendable, Codable {
+    public var domain: String
+    public var generation: Int64
+    public var publishedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case domain, generation
+        case publishedAt = "published_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        domain = (try? c.decode(String.self, forKey: .domain)) ?? ""
+        generation = (try? c.decode(Int64.self, forKey: .generation)) ?? 0
+        publishedAt = try? c.decode(String.self, forKey: .publishedAt)
+    }
+}
+
 public struct ScmSku360RowDTO: Identifiable, Equatable, Sendable, Codable {
     public var sku: String
     public var name: String
@@ -599,10 +979,46 @@ public struct ScmSku360RowDTO: Identifiable, Equatable, Sendable, Codable {
     public var daysOfSupply: SafeDecimal
     public var unitCost: SafeDecimal
     public var riskLevel: String
+    public var actionTag: String
+    public var qty30d: Int64
+    public var gmv30d: SafeDecimal?
 
     public var id: String { sku }
 
+    public var actionTagLabel: String {
+        switch actionTag.uppercased() {
+        case "URGENT_REORDER": "紧急补货"
+        case "EXPEDITE_PO": "需催在途"
+        case "TRANSFER_SHEIN", "TRANSFER_SIXIAN": "可跨仓调拨"
+        case "OVERSTOCK_ALERT": "滞销积压"
+        case "WATCH": "关注"
+        case "HEALTHY", "NORMAL", "": riskLevel == "high" ? "缺货风险" : "健康"
+        default: actionTag
+        }
+    }
+
+    public var isUrgentRisk: Bool {
+        let tag = actionTag.uppercased()
+        return tag == "URGENT_REORDER" || tag == "EXPEDITE_PO" || riskLevel == "high" || (safetyStock > 0 && availableQty < safetyStock)
+    }
+
     enum CodingKeys: String, CodingKey {
+        // Real /oa-api/scm/skus keys
+        case actionTag = "action_tag"
+        case skuId = "sku_id"
+        case skuName = "sku_name"
+        case vcName = "vc_name"
+        case effectiveSupplierName = "effective_supplier_name"
+        case mainQty = "main_qty"
+        case domesticNetQty = "domestic_net_qty"
+        case allWhTotalQty = "all_wh_total_qty"
+        case openPoQty = "open_po_qty"
+        case realTotalQty7d = "real_total_qty_7d"
+        case realTotalQty30d = "real_total_qty_30d"
+        case realGmv30d = "real_gmv_30d"
+        case realTurnoverDays7d = "real_turnover_days_7d"
+        case lastPurchasePrice = "last_purchase_price"
+        // Legacy/Demo keys
         case sku, name, category
         case supplierName = "supplier_name"
         case availableQty = "available_qty"
@@ -625,7 +1041,10 @@ public struct ScmSku360RowDTO: Identifiable, Equatable, Sendable, Codable {
         avgDailySales: SafeDecimal = SafeDecimal(0),
         daysOfSupply: SafeDecimal = SafeDecimal(0),
         unitCost: SafeDecimal = SafeDecimal(0),
-        riskLevel: String = "normal"
+        riskLevel: String = "normal",
+        actionTag: String = "",
+        qty30d: Int64 = 0,
+        gmv30d: SafeDecimal? = nil
     ) {
         self.sku = sku
         self.name = name
@@ -638,21 +1057,94 @@ public struct ScmSku360RowDTO: Identifiable, Equatable, Sendable, Codable {
         self.daysOfSupply = daysOfSupply
         self.unitCost = unitCost
         self.riskLevel = riskLevel
+        self.actionTag = actionTag
+        self.qty30d = qty30d
+        self.gmv30d = gmv30d
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        sku = (try? c.decode(String.self, forKey: .sku)) ?? ""
-        name = (try? c.decode(String.self, forKey: .name)) ?? ""
-        category = (try? c.decode(String.self, forKey: .category)) ?? ""
-        supplierName = (try? c.decode(String.self, forKey: .supplierName)) ?? ""
-        availableQty = (try? c.decode(Int64.self, forKey: .availableQty)) ?? 0
-        onOrderQty = (try? c.decode(Int64.self, forKey: .onOrderQty)) ?? 0
+        let realSku = (try? c.decode(String.self, forKey: .skuId)) ?? ""
+        let legacySku = (try? c.decode(String.self, forKey: .sku)) ?? ""
+        sku = !realSku.isEmpty ? realSku : legacySku
+
+        let realName = (try? c.decode(String.self, forKey: .skuName)) ?? ""
+        let legacyName = (try? c.decode(String.self, forKey: .name)) ?? ""
+        name = !realName.isEmpty ? realName : legacyName
+
+        let realCat = (try? c.decode(String.self, forKey: .vcName)) ?? ""
+        let legacyCat = (try? c.decode(String.self, forKey: .category)) ?? ""
+        category = !realCat.isEmpty ? realCat : legacyCat
+
+        let realSup = (try? c.decode(String.self, forKey: .effectiveSupplierName)) ?? ""
+        let legacySup = (try? c.decode(String.self, forKey: .supplierName)) ?? ""
+        supplierName = !realSup.isEmpty ? realSup : legacySup
+
+        if let dom = try? c.decode(Int64.self, forKey: .domesticNetQty) {
+            availableQty = dom
+        } else if let allWh = try? c.decode(Int64.self, forKey: .allWhTotalQty) {
+            availableQty = allWh
+        } else if let main = try? c.decode(Int64.self, forKey: .mainQty) {
+            availableQty = main
+        } else {
+            availableQty = (try? c.decode(Int64.self, forKey: .availableQty)) ?? 0
+        }
+
+        if let openPo = try? c.decode(Int64.self, forKey: .openPoQty) {
+            onOrderQty = openPo
+        } else {
+            onOrderQty = (try? c.decode(Int64.self, forKey: .onOrderQty)) ?? 0
+        }
+
         safetyStock = (try? c.decode(Int64.self, forKey: .safetyStock)) ?? 0
-        avgDailySales = (try? c.decode(SafeDecimal.self, forKey: .avgDailySales)) ?? SafeDecimal(0)
-        daysOfSupply = (try? c.decode(SafeDecimal.self, forKey: .daysOfSupply)) ?? SafeDecimal(0)
-        unitCost = (try? c.decode(SafeDecimal.self, forKey: .unitCost)) ?? SafeDecimal(0)
-        riskLevel = (try? c.decode(String.self, forKey: .riskLevel)) ?? "normal"
+
+        let q7 = (try? c.decode(Int64.self, forKey: .realTotalQty7d)) ?? 0
+        qty30d = (try? c.decode(Int64.self, forKey: .realTotalQty30d)) ?? 0
+        if q7 > 0 {
+            let daily = Decimal(q7) / Decimal(7)
+            avgDailySales = SafeDecimal(PieceworkMoneyMath.roundToCent(daily))
+        } else if qty30d > 0 {
+            let daily = Decimal(qty30d) / Decimal(30)
+            avgDailySales = SafeDecimal(PieceworkMoneyMath.roundToCent(daily))
+        } else {
+            avgDailySales = (try? c.decode(SafeDecimal.self, forKey: .avgDailySales)) ?? SafeDecimal(0)
+        }
+
+        if let turn = try? c.decode(SafeDecimal.self, forKey: .realTurnoverDays7d) {
+            daysOfSupply = turn
+        } else {
+            daysOfSupply = (try? c.decode(SafeDecimal.self, forKey: .daysOfSupply)) ?? SafeDecimal(0)
+        }
+
+        if let lp = try? c.decode(SafeDecimal.self, forKey: .lastPurchasePrice) {
+            unitCost = lp
+        } else {
+            unitCost = (try? c.decode(SafeDecimal.self, forKey: .unitCost)) ?? SafeDecimal(0)
+        }
+
+        gmv30d = try? c.decode(SafeDecimal.self, forKey: .realGmv30d)
+        actionTag = (try? c.decode(String.self, forKey: .actionTag)) ?? ""
+        let rawRisk = (try? c.decode(String.self, forKey: .riskLevel)) ?? ""
+        if !rawRisk.isEmpty {
+            riskLevel = rawRisk
+        } else if actionTag.uppercased() == "URGENT_REORDER" || actionTag.uppercased() == "EXPEDITE_PO" {
+            riskLevel = "high"
+        } else {
+            riskLevel = "normal"
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(sku, forKey: .skuId)
+        try c.encode(name, forKey: .skuName)
+        try c.encode(category, forKey: .vcName)
+        try c.encode(supplierName, forKey: .effectiveSupplierName)
+        try c.encode(availableQty, forKey: .domesticNetQty)
+        try c.encode(onOrderQty, forKey: .openPoQty)
+        try c.encode(daysOfSupply, forKey: .realTurnoverDays7d)
+        try c.encode(unitCost, forKey: .lastPurchasePrice)
+        try c.encode(actionTag, forKey: .actionTag)
     }
 }
 
@@ -676,12 +1168,26 @@ public struct ScmGenericRowDTO: Identifiable, Equatable, Sendable {
     }
 }
 
-/// 供应链 360° 客户端（全面覆盖 12 个 `/oa-api/scm/*` 视图）。
+/// 供应链 360° 客户端（全面覆盖 `/oa-api/scm/overview`、`freshness` 及 12 个业务视图）。
 public struct ScmClient: Sendable {
     private let transport: YongboHTTPTransport
 
     public init(transport: YongboHTTPTransport) {
         self.transport = transport
+    }
+
+    public func getOverview() async throws -> [ScmOverviewRowDTO] {
+        let resp: ApiDataEnvelope<OaOrderResultDTO<ScmOverviewRowDTO>> = try await transport.sendJSON(
+            method: "GET", pathAndQuery: "/oa-api/scm/overview", pathTemplate: "/oa-api/scm/overview"
+        )
+        return resp.data?.rows ?? []
+    }
+
+    public func getFreshness() async throws -> [ScmFreshnessRowDTO] {
+        let resp: ApiDataEnvelope<OaOrderResultDTO<ScmFreshnessRowDTO>> = try await transport.sendJSON(
+            method: "GET", pathAndQuery: "/oa-api/scm/freshness", pathTemplate: "/oa-api/scm/freshness"
+        )
+        return resp.data?.rows ?? []
     }
 
     public func listSkus(query: String? = nil, limit: Int = 60, offset: Int = 0) async throws -> OaOrderResultDTO<ScmSku360RowDTO> {
@@ -709,13 +1215,14 @@ public struct ScmClient: Sendable {
         return rows.enumerated().map { idx, row in
             var stringMap: [String: String] = [:]
             for (k, v) in row {
+                if v is NSNull { continue }
                 stringMap[k] = "\(v)"
             }
-            let primary = stringMap["sku"] ?? stringMap["po_no"] ?? stringMap["supplier_name"] ?? stringMap["online_order_no"] ?? stringMap["shop_item_id"] ?? "记录 #\(idx + 1)"
-            let secondary = stringMap["name"] ?? stringMap["product_name"] ?? stringMap["warehouse_name"] ?? stringMap["shop_name"] ?? stringMap["contact"] ?? ""
-            let metricLeft = stringMap["available_qty"] ?? stringMap["qty"] ?? stringMap["quantity"] ?? stringMap["order_count"] ?? ""
-            let metricRight = stringMap["amount"] ?? stringMap["unit_cost"] ?? stringMap["days_of_supply"] ?? stringMap["payable_amount"] ?? ""
-            let status = stringMap["status"] ?? stringMap["risk_level"] ?? stringMap["state"] ?? "正常"
+            let primary = stringMap["sku_id"] ?? stringMap["atom_sku_id"] ?? stringMap["sku"] ?? stringMap["po_id"] ?? stringMap["po_no"] ?? stringMap["supplier_name"] ?? stringMap["online_order_no"] ?? stringMap["shop_item_id"] ?? "记录 #\(idx + 1)"
+            let secondary = stringMap["sku_name"] ?? stringMap["name"] ?? stringMap["product_name"] ?? stringMap["warehouse_name"] ?? stringMap["shop_name"] ?? stringMap["effective_supplier_name"] ?? stringMap["group_name"] ?? ""
+            let metricLeft = stringMap["domestic_net_qty"] ?? stringMap["main_qty"] ?? stringMap["available_qty"] ?? stringMap["qty_30d"] ?? stringMap["open_po_qty"] ?? stringMap["qty"] ?? stringMap["quantity"] ?? ""
+            let metricRight = stringMap["real_gmv_30d"] ?? stringMap["gmv_30d"] ?? stringMap["open_po_amount"] ?? stringMap["amount"] ?? stringMap["last_purchase_price"] ?? stringMap["payable_amount"] ?? ""
+            let status = stringMap["action_tag"] ?? stringMap["status"] ?? stringMap["risk_level"] ?? stringMap["state"] ?? "正常"
             return ScmGenericRowDTO(
                 id: "\(section.rawValue)-\(idx)-\(primary)",
                 primary: primary,

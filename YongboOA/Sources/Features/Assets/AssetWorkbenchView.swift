@@ -67,16 +67,23 @@ public struct AssetWorkbenchView: View {
             filterSubbar
             Divider().overlay(p.lineColor)
 
-            HSplitView {
+            HStack(spacing: 0) {
                 directoryTreeSidebar
-                    .frame(minWidth: 200, idealWidth: 230, maxWidth: 290)
+                    .frame(width: 224)
+                    .frame(maxHeight: .infinity)
+
+                Rectangle().fill(p.lineColor).frame(width: 1)
 
                 centerExplorerPane
-                    .frame(minWidth: 440)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Rectangle().fill(p.lineColor).frame(width: 1)
 
                 rightInspectorPane
-                    .frame(minWidth: 290, idealWidth: 330, maxWidth: 400)
+                    .frame(width: 320)
+                    .frame(maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(p.bgColor)
         .task(id: "\(mode.rawValue)-\(coordinator.isDemoMode)") {

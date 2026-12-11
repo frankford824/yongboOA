@@ -234,15 +234,25 @@ public struct DashboardView: View {
             async let rankRes = coordinator.facade.dashboard.listOrderRankings(from: from, to: to, shopId: coordinator.selectedShopId)
             let (summary, rank) = try await (sumRes, rankRes)
 
-            let byDay = Dictionary(grouping: summary.rows, by: \.day)
+            let byDay = Dictionary(grouping: summary.rows) { String($0.day.prefix(10)) }
             trendPoints = byDay.keys.sorted().map { day in
                 let rows = byDay[day] ?? []
-                let sales = rows.reduce(0.0) { $0 + NSDecimalNumber(decimal: $1.payableAmount.value).doubleValue }
-                let gross = rows.reduce(0.0) { $0 + NSDecimalNumber(decimal: $1.verifiedGross.value).doubleValue }
+                let sales = rows.reduce(0.0) { $0 + NSDecimalNumber(decimal: $1.effectiveRevenue).doubleValue }
+                let gross = rows.reduce(0.0) { $0 + NSDecimalNumber(decimal: $1.effectiveGross).doubleValue }
                 let cnt = rows.reduce(0) { $0 + Int(NSDecimalNumber(decimal: $1.orderCount.value).intValue) }
                 return DailyTrendPoint(day: String(day.suffix(5)), sales: sales, gross: gross, orders: cnt)
             }
-            rankings = rank.rows
+            let lookup = coordinator.shopLookup
+            rankings = rank.rows.map { row in
+                var copy = row
+                if copy.name.isEmpty {
+                    copy.name = lookup[copy.shopId]?.shopName ?? (copy.shopId.isEmpty ? "默认店铺" : "店铺 #\(copy.shopId)")
+                }
+                if copy.platform == "平台", let p = lookup[copy.shopId]?.platform {
+                    copy.platform = p
+                }
+                return copy
+            }
         } catch {
             coordinator.showToast("经营看板加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
         }

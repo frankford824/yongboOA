@@ -33,19 +33,22 @@ public struct OrdersView: View {
             headerToolbar
             Divider().overlay(p.lineColor)
 
-            HSplitView {
+            HStack(spacing: 0) {
                 VStack(spacing: 14) {
                     kpiRow
                     orderListCard
                 }
                 .padding(20)
-                .frame(minWidth: 520)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if let order = selectedOrder {
+                    Rectangle().fill(p.lineColor).frame(width: 1)
                     orderInspector(order)
-                        .frame(minWidth: 300, idealWidth: 350, maxWidth: 420)
+                        .frame(width: 340)
+                        .frame(maxHeight: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(p.bgColor)
         .task(id: "\(rangeDays)-\(coordinator.selectedShopId ?? "all")-\(coordinator.isDemoMode)") {
@@ -181,7 +184,7 @@ public struct OrdersView: View {
                                         Text(row.onlineOrderNo)
                                             .font(.system(size: settings.scaleUI(12.5), weight: .semibold, design: .monospaced))
                                             .foregroundStyle(p.fgColor)
-                                        Text("\(row.shopName) · \(row.platform) · \(row.itemCount) 件")
+                                        Text("\(row.resolvedShopName(using: coordinator.shopLookup)) · \(row.platform)\(row.itemCount > 0 ? " · \(row.itemCount) 件" : "")\(row.isBrush ? " · 补单" : "")")
                                             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
                                             .foregroundStyle(p.mutedColor)
                                     }
@@ -254,11 +257,16 @@ public struct OrdersView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     inspectorKV("网店单号", order.onlineOrderNo, mono: true)
-                    inspectorKV("归属店铺", "\(order.shopName)（\(order.platform)）")
+                    inspectorKV("归属店铺", "\(order.resolvedShopName(using: coordinator.shopLookup))（\(order.platform)）")
                     inspectorKV("下单时间", order.orderTime)
                     inspectorKV("履约状态", order.status)
-                    inspectorKV("买家昵称", order.buyerNick.isEmpty ? "—" : order.buyerNick)
-                    inspectorKV("商品件数", "\(order.itemCount) 件")
+                    inspectorKV("有效订单", order.isValid ? (order.isBrush ? "补单" : "有效") : "无效")
+                    if !order.buyerNick.isEmpty {
+                        inspectorKV("买家昵称", order.buyerNick)
+                    }
+                    if order.itemCount > 0 {
+                        inspectorKV("商品件数", "\(order.itemCount) 件")
+                    }
                 }
                 .padding(14)
                 .background(p.feedColor, in: RoundedRectangle(cornerRadius: 12))
@@ -268,6 +276,9 @@ public struct OrdersView: View {
                         .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: .semibold))
                         .foregroundStyle(p.subColor)
                     inspectorKV("订单实付", ApiValueHelpers.formatYuan(order.payableAmount.value))
+                    if order.collectedAmount.value > 0 {
+                        inspectorKV("实收金额", ApiValueHelpers.formatYuan(order.collectedAmount.value))
+                    }
                     if coordinator.canViewCostData {
                         inspectorKV("核验成本", ApiValueHelpers.formatYuan(order.costVerifiedTotal.value))
                         inspectorKV("核验毛利", ApiValueHelpers.formatYuan(order.verifiedGross.value))

@@ -169,6 +169,10 @@ public final class AppCoordinator {
         return "全部店铺"
     }
 
+    public var shopLookup: [String: OaShopRecord] {
+        Dictionary(uniqueKeysWithValues: shops.map { ($0.shopId, $0) })
+    }
+
     public var activeTab: WorkspaceTab {
         tabs.first(where: { $0.key == activeTabKey }) ?? tabs.first ?? WorkspaceTab(key: "work", module: .work)
     }
@@ -447,10 +451,11 @@ public final class AppCoordinator {
     // MARK: - 实况数据同步 & Realtime
 
     private func bootstrapLiveWorkspace() async {
-        async let shopsLoad: Void = refreshShops()
+        // 先加载店铺目录，再并行刷新通知与首页各业务域实况数据（确保排行榜/对账/订单可反查店铺名）
+        await refreshShops()
         async let notifLoad: Void = refreshNotifications()
         async let homeLoad: Void = refreshHomeDashboardData()
-        _ = await (shopsLoad, notifLoad, homeLoad)
+        _ = await (notifLoad, homeLoad)
         startRealtime()
     }
 
@@ -461,11 +466,69 @@ public final class AppCoordinator {
             showToast("工作台数据已刷新", symbol: "arrow.clockwise")
             return
         }
-        async let s: Void = refreshShops()
+        await refreshShops()
         async let n: Void = refreshNotifications()
         async let h: Void = refreshHomeDashboardData()
-        _ = await (s, n, h)
+        _ = await (n, h)
         showToast("工作区数据已同步", symbol: "checkmark.circle.fill")
+    }
+
+    public func refreshLiveTasksSummary() async {
+        guard isLiveConnected, grants.isGranted(AppGrantCodes.designTasks) else { return }
+        if let page = try? await facade.tasks.listTasks(sort: TaskSortCatalog.defaultSort, page: 1, pageSize: 30) {
+            homeTasks = page.data.map(TaskMapper.mapTaskItem)
+        }
+    }
+
+    public func refreshLiveFinanceSummary() async {
+        guard isLiveConnected, grants.isGranted(AppGrantCodes.financeApproval) else { return }
+        async let docsRes = try? facade.finance.listDocuments(queue: "todo", page: 1, size: 30)
+        async let notifRes = try? facade.notifications.listFinanceNotifications(limit: 50)
+        let (page, finNotif) = await (docsRes, notifRes)
+
+        var merged: [ApprovalBill] = []
+        if let todos = finNotif?.todos {
+            for todo in todos {
+                let isOnboarding = todo.notificationType.caseInsensitiveCompare("oa_onboarding_case") == .orderedSame
+                    || todo.payload?.kind.caseInsensitiveCompare("onboarding_approve") == .orderedSame
+                guard isOnboarding, let docId = todo.payload?.documentId, !docId.isEmpty else { continue }
+                let cand = (todo.payload?.title.isEmpty == false) ? todo.payload!.title : "候选人"
+                merged.append(ApprovalBill(
+                    id: docId,
+                    itemKind: "onboarding",
+                    title: "员工入职审批 · \(cand)",
+                    applicant: cand,
+                    amount: "入职单",
+                    amountCents: 0,
+                    state: "待审批",
+                    rawState: todo.payload?.state ?? "pending_approval",
+                    documentCurrent: 0,
+                    documentVersion: 1,
+                    note: "人事入职"
+                ))
+            }
+        }
+        if let items = page?.items {
+            for doc in items {
+                let cents = doc.effectiveAmountCents
+                merged.append(ApprovalBill(
+                    id: doc.id,
+                    itemKind: "finance",
+                    title: doc.displayTitle,
+                    applicant: doc.applicantName.isEmpty ? "申请人" : doc.applicantName,
+                    amount: ApiValueHelpers.formatCents(cents).replacingOccurrences(of: "¥", with: ""),
+                    amountCents: cents,
+                    state: doc.displayState,
+                    rawState: doc.state,
+                    documentCurrent: doc.current,
+                    documentVersion: doc.version,
+                    note: [doc.templateName ?? "", doc.displayDepartment, doc.displaySubmittedAt]
+                        .filter { !$0.isEmpty && $0 != "—" }
+                        .joined(separator: " · ")
+                ))
+            }
+        }
+        homeBills = merged
     }
 
     public func refreshHomeDashboardData() async {
@@ -475,56 +538,77 @@ public final class AppCoordinator {
 
         let (from, to) = currentDashboardDateRange()
 
-        if grants.isGranted(AppGrantCodes.commerceOrders) {
-            async let sumRes = try? facade.dashboard.listOrderSummary(from: from, to: to, shopId: selectedShopId)
-            async let rankRes = try? facade.dashboard.listOrderRankings(from: from, to: to, shopId: selectedShopId)
-            if let summary = await sumRes {
-                let totalRev = summary.rows.reduce(Decimal(0)) { $0 + $1.payableAmount.value }
-                let totalOrd = summary.rows.reduce(0) { $0 + Int(NSDecimalNumber(decimal: $1.orderCount.value).intValue) }
-                let totalCost = summary.rows.reduce(Decimal(0)) { $0 + $1.costVerifiedTotal.value }
-                let totalGross = summary.rows.reduce(Decimal(0)) { $0 + $1.verifiedGross.value }
-                let uniqueDays = Set(summary.rows.map(\.day)).count
-                let costRate = totalRev > 0 ? String(format: "成本率 %.1f%%", NSDecimalNumber(decimal: (totalCost / totalRev) * 100).doubleValue) : "—"
-                let grossRate = totalRev > 0 ? String(format: "毛利率 %.1f%%", NSDecimalNumber(decimal: (totalGross / totalRev) * 100).doubleValue) : "—"
-                dashboardMetrics = [
-                    HomeMetricItem(label: "销售额", value: ApiValueHelpers.formatYuan(totalRev), sub: "\(from) ~ \(to)", goldTop: true),
-                    HomeMetricItem(label: "有效订单", value: "\(totalOrd)", sub: "覆盖 \(uniqueDays) 天"),
-                    HomeMetricItem(label: "已核实成本", value: ApiValueHelpers.formatYuan(totalCost), sub: costRate),
-                    HomeMetricItem(label: "核实毛利", value: ApiValueHelpers.formatYuan(totalGross), sub: grossRate)
-                ]
-            }
-            if let rankings = await rankRes {
-                homeRankings = rankings.rows
-            }
-        }
+        async let commerceTask: Void = refreshLiveCommerceSummary(from: from, to: to)
+        async let financeTask: Void = refreshLiveFinanceSummary()
+        async let tasksTask: Void = refreshLiveTasksSummary()
+        async let scmTask: Void = refreshLiveScmSummary()
 
-        if grants.isGranted(AppGrantCodes.financeApproval) {
-            if let page = try? await facade.finance.listDocuments(scope: "todo", limit: 10) {
-                homeBills = page.items.map {
-                    ApprovalBill(
-                        id: $0.id,
-                        itemKind: $0.kind,
-                        title: $0.title,
-                        applicant: $0.applicantName,
-                        amount: ApiValueHelpers.formatCents($0.amountCents).replacingOccurrences(of: "¥", with: ""),
-                        amountCents: $0.amountCents,
-                        state: $0.displayState,
-                        rawState: $0.state,
-                        note: $0.note
-                    )
+        _ = await (commerceTask, financeTask, tasksTask, scmTask)
+    }
+
+    private func refreshLiveCommerceSummary(from: String, to: String) async {
+        guard isLiveConnected, grants.isGranted(AppGrantCodes.commerceOrders) else { return }
+        let lookup = shopLookup
+        async let sumRes = try? facade.dashboard.listOrderSummary(from: from, to: to, shopId: selectedShopId)
+        async let rankRes = try? facade.dashboard.listOrderRankings(from: from, to: to, shopId: selectedShopId, group: "shop")
+        async let alertRes = try? facade.dashboard.getDataAlerts()
+        let (summary, rankings, alerts) = await (sumRes, rankRes, alertRes)
+
+        if let summary {
+            let totalRev = summary.rows.reduce(Decimal(0)) { $0 + $1.effectiveRevenue }
+            let totalOrd = summary.rows.reduce(0) { $0 + Int(NSDecimalNumber(decimal: $1.orderCount.value).intValue) }
+            let totalCost = summary.rows.reduce(Decimal(0)) { $0 + $1.costVerifiedTotal.value }
+            let totalGross = summary.rows.reduce(Decimal(0)) { $0 + $1.effectiveGross }
+            let uniqueDays = Set(summary.rows.map { String($0.day.prefix(10)) }.filter { !$0.isEmpty }).count
+            let costRate = totalRev > 0 ? String(format: "成本率 %.1f%%", NSDecimalNumber(decimal: (totalCost / totalRev) * 100).doubleValue) : "—"
+            let grossRate = totalRev > 0 ? String(format: "毛利率 %.1f%%", NSDecimalNumber(decimal: (totalGross / totalRev) * 100).doubleValue) : "—"
+            dashboardMetrics = [
+                HomeMetricItem(label: "销售额", value: ApiValueHelpers.formatYuan(totalRev), sub: "\(from) ~ \(to)", goldTop: true),
+                HomeMetricItem(label: "有效订单", value: "\(totalOrd)", sub: "覆盖 \(uniqueDays) 天"),
+                HomeMetricItem(label: "已核实成本", value: ApiValueHelpers.formatYuan(totalCost), sub: costRate),
+                HomeMetricItem(label: "核实毛利", value: ApiValueHelpers.formatYuan(totalGross), sub: grossRate)
+            ]
+        }
+        if let rankings {
+            homeRankings = rankings.rows.prefix(12).map { row in
+                var copy = row
+                if copy.name.isEmpty {
+                    copy.name = lookup[copy.shopId]?.shopName ?? (copy.shopId.isEmpty ? "默认店铺" : "店铺 #\(copy.shopId)")
                 }
+                if copy.platform == "平台", let p = lookup[copy.shopId]?.platform {
+                    copy.platform = p
+                }
+                return copy
             }
         }
+        if let alerts {
+            homeAlerts = alerts
+        }
+    }
 
-        if grants.isGranted(AppGrantCodes.scmInventory) {
-            if let skus = try? await facade.scm.listSkus(limit: 100) {
-                let low = skus.rows.filter { $0.availableQty < $0.safetyStock }
-                scmUrgentCount = low.count
-                scmExpediteCount = skus.rows.filter { $0.onOrderQty > 0 && $0.daysOfSupply.value < 10 }.count
-                scmTransferCount = skus.rows.filter { $0.availableQty > $0.safetyStock * 2 }.count
-                scmFreshnessLabel = "实时已同步"
-                scmFreshnessIsStale = skus.stale
+    private func refreshLiveScmSummary() async {
+        guard isLiveConnected, grants.isGranted(AppGrantCodes.scmInventory) else { return }
+        async let ovRes = try? facade.scm.getOverview()
+        async let frRes = try? facade.scm.getFreshness()
+        let (ovRows, frRows) = await (ovRes, frRes)
+
+        if let ovRows, !ovRows.isEmpty {
+            var tagCounts: [String: Int] = [:]
+            for row in ovRows where row.metricGroup.caseInsensitiveCompare("action_tag") == .orderedSame {
+                tagCounts[row.bucketKey.uppercased()] = Int(row.skuCount)
             }
+            scmTransferCount = (tagCounts["TRANSFER_SHEIN"] ?? 0) + (tagCounts["TRANSFER_SIXIAN"] ?? 0)
+            scmExpediteCount = tagCounts["EXPEDITE_PO"] ?? 0
+            scmUrgentCount = tagCounts["URGENT_REORDER"] ?? 0
+            scmOverstockCount = tagCounts["OVERSTOCK_ALERT"] ?? 0
+        }
+        if let frRows, let latest = frRows.compactMap({ TaskMapper.parseDate($0.publishedAt) }).max() {
+            let ageMinutes = Int(Date().timeIntervalSince(latest) / 60)
+            scmFreshnessIsStale = ageMinutes > 180
+            scmFreshnessLabel = ageMinutes < 2 ? "刚刚同步" : (ageMinutes < 60 ? "\(ageMinutes) 分钟前同步" : TaskMapper.formatShortTime(latest) + " 同步")
+        } else {
+            scmFreshnessLabel = "实时已同步"
+            scmFreshnessIsStale = false
         }
     }
 
@@ -588,7 +672,10 @@ public final class AppCoordinator {
 
     private func handleRealtimeEvent(_ frame: RealtimeEventFrame) async {
         switch frame.type.lowercased() {
-        case "notification_arrived", "task_pool_count_changed", "my_task_updated":
+        case "task_pool_count_changed", "my_task_updated":
+            await refreshLiveTasksSummary()
+            await refreshNotifications()
+        case "notification_arrived":
             await refreshNotifications()
         default:
             break

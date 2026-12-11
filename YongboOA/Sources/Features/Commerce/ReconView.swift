@@ -428,8 +428,9 @@ public struct ReconView: View {
             async let productsRes = coordinator.facade.dashboard.listOrderProducts(from: from, to: to, shopId: coordinator.selectedShopId)
 
             let (lRows, sRes, pRes) = try await (ledgerRows, summaryRes, productsRes)
-            ledgerShops = ReconAggregator.buildShopLedger(rows: lRows, orderSummaryRows: sRes.rows)
-            listings = ReconAggregator.buildListingPnL(rows: pRes.rows)
+            let lookup = coordinator.shopLookup
+            ledgerShops = ReconAggregator.buildShopLedger(rows: lRows, orderSummaryRows: sRes.rows, shopLookup: lookup)
+            listings = ReconAggregator.buildListingPnL(rows: pRes.rows, shopLookup: lookup)
         } catch {
             coordinator.showToast("对账数据拉取失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
         }

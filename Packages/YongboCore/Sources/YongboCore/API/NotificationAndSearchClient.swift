@@ -421,7 +421,11 @@ public struct OaShopDTO: Equatable, Sendable, Codable {
     }
 
     public func toRecord() -> OaShopRecord {
-        OaShopRecord(shopId: shopId, shopName: shopName.isEmpty ? shopId : shopName, platform: platform)
+        OaShopRecord(
+            shopId: shopId,
+            shopName: shopName.isEmpty ? "店铺 #\(shopId)" : shopName,
+            platform: PlatformNormalizer.normalize(platform)
+        )
     }
 }
 

@@ -58,13 +58,17 @@ public struct PersonnelView: View {
             headerBar
             Divider().overlay(p.lineColor)
 
-            HSplitView {
+            HStack(spacing: 0) {
                 leftRosterPane
-                    .frame(minWidth: 280, idealWidth: 330, maxWidth: 420)
+                    .frame(width: 326)
+                    .frame(maxHeight: .infinity)
+
+                Rectangle().fill(p.lineColor).frame(width: 1)
 
                 rightDetailPane
-                    .frame(minWidth: 520)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(p.bgColor)
         .task(id: coordinator.isDemoMode) {

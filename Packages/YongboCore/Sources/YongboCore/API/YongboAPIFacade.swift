@@ -12,6 +12,7 @@ public final class YongboAPIFacade: Sendable {
     public let finance: FinanceClient
     public let people: PeopleClient
     public let mediaDelivery: MediaDeliveryClient
+    public let tasks: TaskClient
     public let tasksAndAssets: TaskAndAssetClient
     public let settlement: SettlementClient
     public let im: ImClient
@@ -41,6 +42,7 @@ public final class YongboAPIFacade: Sendable {
         self.finance = FinanceClient(transport: transport)
         self.people = PeopleClient(transport: transport)
         self.mediaDelivery = MediaDeliveryClient(transport: transport)
+        self.tasks = TaskClient(transport: transport)
         self.tasksAndAssets = TaskAndAssetClient(transport: transport)
         self.settlement = SettlementClient(transport: transport)
         self.im = ImClient(transport: transport)

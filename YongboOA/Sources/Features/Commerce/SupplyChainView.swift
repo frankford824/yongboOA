@@ -22,13 +22,17 @@ public struct SupplyChainView: View {
             sectionRibbon
             Divider().overlay(p.lineColor)
 
-            HSplitView {
+            HStack(spacing: 0) {
                 mainDataPane
-                    .frame(minWidth: 520)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Rectangle().fill(p.lineColor).frame(width: 1)
 
                 inspectorPane
-                    .frame(minWidth: 310, idealWidth: 365, maxWidth: 420)
+                    .frame(width: 348)
+                    .frame(maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(p.bgColor)
         .onAppear {
@@ -121,7 +125,7 @@ public struct SupplyChainView: View {
 
     private var skuOverviewList: some View {
         VStack(spacing: 12) {
-            let bottleneckCount = skuRows.filter { $0.availableQty < $0.safetyStock || $0.riskLevel == "high" }.count
+            let bottleneckCount = skuRows.filter { $0.isUrgentRisk }.count
             let totalAvail = skuRows.reduce(Int64(0)) { $0 + $1.availableQty }
             let totalOnOrder = skuRows.reduce(Int64(0)) { $0 + $1.onOrderQty }
 
@@ -155,7 +159,7 @@ public struct SupplyChainView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(skuRows) { row in
                             let selected = selectedSku?.id == row.id
-                            let lowStock = row.availableQty < row.safetyStock
+                            let lowStock = row.isUrgentRisk
                             Button {
                                 selectedSku = row
                             } label: {
@@ -164,7 +168,7 @@ public struct SupplyChainView: View {
                                         Text(row.sku)
                                             .font(.system(size: settings.scaleUI(12.5), weight: .semibold, design: .monospaced))
                                             .foregroundStyle(p.fgColor)
-                                        Text("\(row.name) · \(row.supplierName)")
+                                        Text("\(row.name)\(row.supplierName.isEmpty ? "" : " · \(row.supplierName)")")
                                             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
                                             .foregroundStyle(p.mutedColor)
                                             .lineLimit(1)
@@ -180,7 +184,7 @@ public struct SupplyChainView: View {
                                         .frame(width: 64, alignment: .trailing)
 
                                     Text(String(format: "%.0f 天", NSDecimalNumber(decimal: row.daysOfSupply.value).doubleValue))
-                                        .foregroundStyle(row.daysOfSupply.value < 10 ? p.badColor : p.fgColor)
+                                        .foregroundStyle(row.daysOfSupply.value > 0 && row.daysOfSupply.value < 10 ? p.badColor : p.fgColor)
                                         .frame(width: 72, alignment: .trailing)
 
                                     if coordinator.canViewCostData {
@@ -190,11 +194,11 @@ public struct SupplyChainView: View {
                                     }
 
                                     YongboStatusPill(
-                                        lowStock ? "缺货风险" : "健康",
-                                        tone: lowStock ? .bad : .good,
+                                        row.actionTagLabel,
+                                        tone: lowStock ? .bad : (row.actionTag.uppercased() == "OVERSTOCK_ALERT" ? .gold : .good),
                                         settings: settings
                                     )
-                                    .frame(width: 72)
+                                    .frame(width: 82)
                                 }
                                 .font(.system(size: settings.scaleUI(12), design: .rounded))
                                 .padding(.horizontal, 14)

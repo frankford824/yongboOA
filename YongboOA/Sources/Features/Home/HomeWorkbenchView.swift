@@ -578,8 +578,8 @@ public struct HomeWorkbenchView: View {
                 ForEach(coordinator.homeRankings.prefix(8)) { rank in
                     let ratio = min(max(NSDecimalNumber(decimal: rank.payableAmount.value / maxVal).doubleValue, 0.05), 1.0)
                     ShopRankingRowButton(rank: rank, ratio: ratio, settings: settings) {
-                        if !rank.key.isEmpty {
-                            coordinator.openShopOrders(shopId: rank.key)
+                        if !rank.shopId.isEmpty {
+                            coordinator.openShopOrders(shopId: rank.shopId)
                         }
                     }
                 }
