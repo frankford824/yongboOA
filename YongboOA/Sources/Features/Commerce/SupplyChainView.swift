@@ -151,10 +151,10 @@ public struct SupplyChainView: View {
             let totalOnOrder = skuRows.reduce(Int64(0)) { $0 + $1.onOrderQty }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 10)], spacing: 10) {
-                YongboKpiCard(title: "SKU 总数", value: "\(skuRows.count)", subtitle: "当前检索结果", sfSymbol: "cube.box", tone: .accent, settings: settings)
-                YongboKpiCard(title: "可用现货", value: "\(totalAvail)", subtitle: "全仓可售库存", sfSymbol: "checkmark.circle", tone: .good, settings: settings)
-                YongboKpiCard(title: "在途采购", value: "\(totalOnOrder)", subtitle: "待入库采购数量", sfSymbol: "shippingbox", tone: .neutral, settings: settings)
-                YongboKpiCard(title: "低库存预警", value: "\(bottleneckCount)", subtitle: "低于安全库存阈值", sfSymbol: "exclamationmark.triangle.fill", tone: bottleneckCount > 0 ? .bad : .good, settings: settings)
+                YongboKpiCard(title: "SKU 总数", value: skuRows.count.formatted(), subtitle: "当前检索结果", sfSymbol: "cube.box", tone: .accent, settings: settings)
+                YongboKpiCard(title: "可用现货", value: totalAvail.formatted(), subtitle: "全仓可售库存", sfSymbol: "checkmark.circle", tone: .good, settings: settings)
+                YongboKpiCard(title: "在途采购", value: totalOnOrder.formatted(), subtitle: "待入库采购数量", sfSymbol: "shippingbox", tone: .neutral, settings: settings)
+                YongboKpiCard(title: "风险预警", value: bottleneckCount.formatted(), subtitle: "急补 / 催单 / 跨仓调拨", sfSymbol: "exclamationmark.triangle.fill", tone: bottleneckCount > 0 ? .bad : .good, settings: settings)
             }
 
             VStack(spacing: 0) {
@@ -196,16 +196,18 @@ public struct SupplyChainView: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    Text("\(row.availableQty)")
+                                    Text(row.availableQty.formatted())
                                         .foregroundStyle(lowStock ? p.badColor : p.fgColor)
                                         .frame(width: 64, alignment: .trailing)
 
-                                    Text("\(row.onOrderQty)")
+                                    Text(row.onOrderQty.formatted())
                                         .foregroundStyle(p.subColor)
                                         .frame(width: 64, alignment: .trailing)
 
-                                    Text(String(format: "%.0f 天", NSDecimalNumber(decimal: row.daysOfSupply.value).doubleValue))
-                                        .foregroundStyle(row.daysOfSupply.value > 0 && row.daysOfSupply.value < 10 ? p.badColor : p.fgColor)
+                                    let rawDays = NSDecimalNumber(decimal: row.daysOfSupply.value).doubleValue
+                                    let safeDays = rawDays.isNaN || rawDays <= 0 ? 0.0 : rawDays
+                                    Text(safeDays > 0 ? String(format: "%.0f 天", safeDays) : "—")
+                                        .foregroundStyle(safeDays > 0 && safeDays < 10 ? p.badColor : p.fgColor)
                                         .frame(width: 72, alignment: .trailing)
 
                                     if coordinator.canViewCostData {
@@ -216,10 +218,10 @@ public struct SupplyChainView: View {
 
                                     YongboStatusPill(
                                         row.actionTagLabel,
-                                        tone: lowStock ? .bad : (row.actionTag.uppercased() == "OVERSTOCK_ALERT" ? .gold : .good),
+                                        tone: scmTagTone(row.actionTagToneKey),
                                         settings: settings
                                     )
-                                    .frame(width: 82)
+                                    .frame(width: 86)
                                 }
                                 .font(.system(size: settings.scaleUI(12), design: .rounded))
                                 .padding(.horizontal, 14)
@@ -427,6 +429,16 @@ public struct SupplyChainView: View {
         }
         .padding(12)
         .background(p.feedColor, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func scmTagTone(_ key: String) -> SemanticTone {
+        switch key {
+        case "bad": .bad
+        case "gold": .gold
+        case "good": .good
+        case "accent": .accent
+        default: .neutral
+        }
     }
 
     private func kv(_ k: String, _ v: String) -> some View {

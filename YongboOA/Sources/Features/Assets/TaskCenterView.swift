@@ -29,6 +29,7 @@ public struct TaskCenterView: View {
 
     // 选中任务实况详情缓存
     @State private var isLoadingDetail = false
+    @State private var loadedBundle: ResourceBundleDTO?
     @State private var taskFiles: [TaskFileEntry] = []
     @State private var taskTimeline: [TaskTimelineEntry] = []
     @State private var previewImageData: Data?
@@ -37,6 +38,7 @@ public struct TaskCenterView: View {
     @State private var previewRequest: NativeMediaPreviewRequest?
     @State private var reviewNote: String = ""
     @State private var isSubmittingDecision = false
+    @State private var showNewTaskSheet = false
 
     private var settings: AppSettings { coordinator.settings }
     private var p: ThemePalette { settings.currentPalette }
@@ -90,6 +92,11 @@ public struct TaskCenterView: View {
                 coordinator.showToast(msg, symbol: sym)
             }
         }
+        .sheet(isPresented: $showNewTaskSheet) {
+            NewDesignTaskSheet(coordinator: coordinator) {
+                Task { await loadTasks() }
+            }
+        }
     }
 
     // MARK: - 顶栏
@@ -102,9 +109,9 @@ public struct TaskCenterView: View {
                         .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(19), weight: .bold))
                         .foregroundStyle(p.fgColor)
                     if let ov = overview, ov.totalCount > 0 {
-                        YongboStatusPill("共 \(ov.totalCount) 项 · 待审 \(ov.pendingAuditCount)", tone: .accent, settings: settings)
+                        YongboStatusPill("共 \(ov.totalCount.formatted()) 项 · 待审 \(ov.pendingAuditCount.formatted())", tone: .accent, settings: settings)
                     } else if !tasks.isEmpty {
-                        YongboStatusPill("\(tasks.count) 项", tone: .neutral, settings: settings)
+                        YongboStatusPill("\(tasks.count.formatted()) 项", tone: .neutral, settings: settings)
                     }
                 }
                 Text("直连设计任务中心 · 实况稿件预览、资源组文件管理与审稿流转时间线")
@@ -124,8 +131,15 @@ public struct TaskCenterView: View {
 
             TextField("搜索任务号 / SKU / 标题 / 设计师…", text: $searchText)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 220)
+                .frame(width: 210)
                 .onSubmit { Task { await loadTasks() } }
+
+            Button {
+                showNewTaskSheet = true
+            } label: {
+                Label("发起新任务", systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(YongboButtonStyle(.primary, settings: settings))
 
             Button {
                 Task { await loadTasks() }
@@ -461,7 +475,8 @@ public struct TaskCenterView: View {
                             .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                         }
 
-                        Button("原生预览") {
+                        let isArchive = ["RAR", "ZIP", "7Z", "TAR", "GZ"].contains(file.ext.uppercased())
+                        Button(isArchive ? "下载文件" : "原生预览") {
                             Task { await openNativePreview(for: file, task: task) }
                         }
                         .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
@@ -482,10 +497,18 @@ public struct TaskCenterView: View {
                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13), weight: .semibold))
                 .foregroundStyle(p.subColor)
 
-            TextField("填写审稿意见或退回修改原因…", text: $reviewNote)
+            TextField("填写审稿意见（退回修改时必填原因）…", text: $reviewNote)
                 .textFieldStyle(.roundedBorder)
 
             HStack(spacing: 10) {
+                Button {
+                    Task { await handleApproveAudit(task: task) }
+                } label: {
+                    Label(isSubmittingDecision ? "提交中…" : "审核通过", systemImage: "checkmark.seal.fill")
+                }
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
+                .disabled(isSubmittingDecision)
+
                 Button(role: .destructive) {
                     Task { await handleReturnToDesign(task: task) }
                 } label: {
@@ -629,6 +652,7 @@ public struct TaskCenterView: View {
     }
 
     private func clearDetailState() {
+        loadedBundle = nil
         taskFiles = []
         taskTimeline = []
         previewImageData = nil
@@ -675,6 +699,7 @@ public struct TaskCenterView: View {
             tasks[idx].detailLoaded = true
         }
 
+        loadedBundle = bundle
         let extractedFiles = TaskMapper.extractFiles(from: bundle)
         taskFiles = extractedFiles
         taskTimeline = TaskMapper.mapEvents(events ?? [])
@@ -763,6 +788,32 @@ public struct TaskCenterView: View {
         return URL(string: raw, relativeTo: base)?.absoluteURL
     }
 
+    private func handleApproveAudit(task: DesignTask) async {
+        if coordinator.isDemoMode {
+            if let idx = tasks.firstIndex(where: { $0.id == task.id }) {
+                tasks[idx].state = "已完成"
+            }
+            reviewNote = ""
+            coordinator.showToast("任务 \(task.id) 已审核通过并定稿", symbol: "checkmark.seal.fill")
+            return
+        }
+
+        isSubmittingDecision = true
+        defer { isSubmittingDecision = false }
+        do {
+            _ = try await coordinator.facade.tasks.approveTaskAudit(
+                taskId: task.backendId,
+                expectedWorkflowRevision: task.workflowRevision,
+                bundle: loadedBundle
+            )
+            reviewNote = ""
+            coordinator.showToast("任务 \(task.id) 审核通过并定稿", symbol: "checkmark.seal.fill")
+            await loadTasks()
+        } catch {
+            coordinator.showToast("审核通过失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
+        }
+    }
+
     private func handleReturnToDesign(task: DesignTask) async {
         let reason = reviewNote.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reason.isEmpty else { return }
@@ -789,6 +840,97 @@ public struct TaskCenterView: View {
             await loadTasks()
         } catch {
             coordinator.showToast("退回失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
+        }
+    }
+}
+
+private struct NewDesignTaskSheet: View {
+    @Bindable var coordinator: AppCoordinator
+    let onCreated: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var skuCode: String = ""
+    @State private var productName: String = ""
+    @State private var taskType: String = "new_design"
+    @State private var specText: String = ""
+    @State private var material: String = ""
+    @State private var demandText: String = ""
+    @State private var isSubmitting = false
+
+    private var settings: AppSettings { coordinator.settings }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("发起新设计任务")
+                .font(.title3.bold())
+
+            Form {
+                TextField("商品 SKU 编码", text: $skuCode, prompt: Text("例如 YB-CJB-001"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("商品 / 任务名称", text: $productName, prompt: Text("请输入商品或设计主题名称"))
+                    .textFieldStyle(.roundedBorder)
+                Picker("任务类型", selection: $taskType) {
+                    Text("新品设计").tag("new_design")
+                    Text("改稿优化").tag("revision")
+                    Text("详情页 / 主图").tag("detail_page")
+                }
+                TextField("尺寸规格", text: $specText, prompt: Text("可选，例如 800×800px / 印刷尺寸"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("材质工艺", text: $material, prompt: Text("可选，例如 铜版纸 / UV 覆膜"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("设计要求", text: $demandText, prompt: Text("请填写详细设计需求与注意事项"))
+                    .textFieldStyle(.roundedBorder)
+            }
+            .formStyle(.grouped)
+            .frame(height: 290)
+
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                Button(isSubmitting ? "创建中…" : "创建任务") {
+                    Task { await submit() }
+                }
+                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
+                .disabled(
+                    isSubmitting
+                    || productName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || demandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+            }
+        }
+        .padding(22)
+        .frame(width: 480)
+    }
+
+    private func submit() async {
+        let sku = skuCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = productName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let demand = demandText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if coordinator.isDemoMode {
+            coordinator.showToast("演示模式：已创建设计任务「\(name)」", symbol: "checkmark.circle.fill")
+            onCreated()
+            dismiss()
+            return
+        }
+
+        isSubmitting = true
+        defer { isSubmitting = false }
+        do {
+            _ = try await coordinator.facade.tasks.createTask(
+                skuCode: sku.isEmpty ? "CUSTOM" : sku,
+                productName: name,
+                taskType: taskType,
+                demandText: demand,
+                specText: specText.trimmingCharacters(in: .whitespacesAndNewlines),
+                material: material.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            coordinator.showToast("设计任务「\(name)」已创建", symbol: "checkmark.circle.fill")
+            onCreated()
+            dismiss()
+        } catch {
+            coordinator.showToast("创建任务失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
         }
     }
 }

@@ -25,12 +25,27 @@ public enum PlatformNormalizer {
         let raw = (status ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         switch raw.lowercased() {
         case "sent", "shipped", "delivered": return "已发货"
-        case "waitdeliver", "wait_deliver", "pending_ship", "unshipped": return "待发货"
+        case "waitdeliver", "wait_deliver", "waitoutersent", "pending_ship", "unshipped": return "待发货"
+        case "waitconfirm", "wait_confirm", "waitaudit", "wait_audit": return "待审核"
+        case "delivering": return "发货中"
+        case "question", "abnormal": return "异常单"
+        case "merged": return "已合并"
+        case "split": return "已拆分"
         case "waitpay", "wait_pay": return "待付款"
         case "cancelled", "canceled", "closed": return "已取消"
         case "refunded", "returned": return "已退款"
         case "completed", "finished", "success": return "已完成"
         case "": return "已同步"
+        default: return raw
+        }
+    }
+
+    public static func mapLedgerState(_ state: String?) -> String {
+        let raw = (state ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch raw.lowercased() {
+        case "open", "pending", "draft": return "核对中"
+        case "closed", "locked", "settled", "finalized": return "已结账"
+        case "": return "核对中"
         default: return raw
         }
     }
@@ -114,8 +129,9 @@ public struct OaOrderSummaryRowDTO: Identifiable, Equatable, Sendable, Codable {
         itemPayTotal = (try? c.decode(SafeDecimal.self, forKey: .itemPayTotal)) ?? SafeDecimal(0)
         itemPayVerifiedTotal = (try? c.decode(SafeDecimal.self, forKey: .itemPayVerifiedTotal)) ?? SafeDecimal(0)
         costVerifiedTotal = (try? c.decode(SafeDecimal.self, forKey: .costVerifiedTotal)) ?? SafeDecimal(0)
-        if let vg = try? c.decodeIfPresent(SafeDecimal.self, forKey: .verifiedGross) {
-            verifiedGross = vg
+        if c.contains(.verifiedGross) {
+            // 对齐 Windows JsonElement?.HasValue：当后端显式返回 "verified_gross": null 时按 0 处理，绝不回退 rev - cost 虚增毛利
+            verifiedGross = (try? c.decode(SafeDecimal.self, forKey: .verifiedGross)) ?? SafeDecimal(0)
             hasVerifiedGross = true
         } else {
             verifiedGross = SafeDecimal(0)
@@ -629,7 +645,7 @@ public enum ReconAggregator {
                 shopName: resolvedShopName,
                 platform: resolvedPlatform,
                 period: first.period,
-                state: first.state.isEmpty ? "open" : first.state,
+                state: PlatformNormalizer.mapLedgerState(first.state),
                 primaryAmount: primaryAmount,
                 fulfillmentAndPromo: fulfillmentAndPromo,
                 goodsCost: goodsCost,
@@ -642,10 +658,13 @@ public enum ReconAggregator {
             ))
         }
 
-        return result.sorted {
-            if $0.period != $1.period { return $0.period > $1.period }
-            return ($0.primaryAmount != 0 ? $0.primaryAmount : ($0.orderSalesTotal ?? 0)) >
-                   ($1.primaryAmount != 0 ? $1.primaryAmount : ($1.orderSalesTotal ?? 0))
+        return result.sorted { lhs, rhs in
+            let lHasVal = lhs.primaryAmount != 0 || (lhs.netProfit ?? 0) != 0 || (lhs.orderSalesTotal ?? 0) != 0
+            let rHasVal = rhs.primaryAmount != 0 || (rhs.netProfit ?? 0) != 0 || (rhs.orderSalesTotal ?? 0) != 0
+            if lHasVal != rHasVal { return lHasVal && !rHasVal }
+            if lhs.period != rhs.period { return lhs.period > rhs.period }
+            return (lhs.primaryAmount != 0 ? lhs.primaryAmount : (lhs.orderSalesTotal ?? 0)) >
+                   (rhs.primaryAmount != 0 ? rhs.primaryAmount : (rhs.orderSalesTotal ?? 0))
         }
     }
 
@@ -728,6 +747,45 @@ public enum ReconAggregator {
     }
 }
 
+public struct OaOrderHistoricalLineDTO: Identifiable, Equatable, Sendable, Codable {
+    public var lineIdRaw: JSONValue?
+    public var sku: String
+    public var productName: String
+    public var quantity: String
+    public var unitCost: String
+    public var costAmount: String
+    public var costSource: String
+    public var costStatus: String
+    public var costTier: String
+
+    public var id: String { "\(lineIdRaw?.stringValue ?? "")-\(sku)-\(quantity)" }
+
+    enum CodingKeys: String, CodingKey {
+        case lineIdRaw = "sub_order_id"
+        case sku
+        case productName = "product_name"
+        case quantity
+        case unitCost = "unit_cost"
+        case costAmount = "cost_amount"
+        case costSource = "cost_source"
+        case costStatus = "cost_status"
+        case costTier = "cost_tier"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lineIdRaw = try? c.decode(JSONValue.self, forKey: .lineIdRaw)
+        sku = (try? c.decode(String.self, forKey: .sku)) ?? ""
+        productName = (try? c.decode(String.self, forKey: .productName)) ?? ""
+        quantity = (try? c.decode(JSONValue.self, forKey: .quantity))?.stringValue ?? "1"
+        unitCost = (try? c.decode(JSONValue.self, forKey: .unitCost))?.stringValue ?? ""
+        costAmount = (try? c.decode(JSONValue.self, forKey: .costAmount))?.stringValue ?? ""
+        costSource = (try? c.decode(String.self, forKey: .costSource)) ?? ""
+        costStatus = (try? c.decode(String.self, forKey: .costStatus)) ?? ""
+        costTier = (try? c.decode(String.self, forKey: .costTier)) ?? ""
+    }
+}
+
 // MARK: - Dashboard & Commerce Client
 
 public struct DashboardClient: Sendable {
@@ -735,6 +793,17 @@ public struct DashboardClient: Sendable {
 
     public init(transport: YongboHTTPTransport) {
         self.transport = transport
+    }
+
+    public func listOrderLines(from: String, to: String, shopId: String, onlineOrderNo: String, offset: Int = 0) async throws -> [OaOrderHistoricalLineDTO] {
+        let path = YongboHTTPTransport.buildQuery("/oa-api/orders/order-lines", parameters: [
+            ("from", from), ("to", to), ("shop_id", shopId), ("online_order_no", onlineOrderNo),
+            ("offset", offset > 0 ? String(offset) : nil)
+        ])
+        let resp: ApiDataEnvelope<OaOrderResultDTO<OaOrderHistoricalLineDTO>> = try await transport.sendJSON(
+            method: "GET", pathAndQuery: path, pathTemplate: "/oa-api/orders/order-lines"
+        )
+        return resp.data?.rows ?? []
     }
 
     public func listOrderSummary(from: String, to: String, shopId: String? = nil) async throws -> OaOrderResultDTO<OaOrderSummaryRowDTO> {
@@ -990,21 +1059,52 @@ public struct ScmSku360RowDTO: Identifiable, Equatable, Sendable, Codable {
 
     public var id: String { sku }
 
+    /// 1:1 对齐 Windows ScmActionTagCatalog（13 项决策标签完整字典，零原始英文枚举泄露）
     public var actionTagLabel: String {
-        switch actionTag.uppercased() {
+        switch actionTag.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "TRANSFER_SHEIN": "希音调拨"
+        case "TRANSFER_SIXIAN": "泗县调拨"
+        case "EXPEDITE_PO": "催在途PO"
         case "URGENT_REORDER": "紧急补货"
-        case "EXPEDITE_PO": "需催在途"
-        case "TRANSFER_SHEIN", "TRANSFER_SIXIAN": "可跨仓调拨"
+        case "REORDER_SOON": "即将断货"
         case "OVERSTOCK_ALERT": "滞销积压"
-        case "WATCH": "关注"
-        case "HEALTHY", "NORMAL", "": riskLevel == "high" ? "缺货风险" : "健康"
+        case "HEALTHY", "NORMAL": "库存健康"
+        case "CUSTOM_MADE": "按单定制"
+        case "PACKAGING_MATERIAL": "包材耗材"
+        case "DROPSHIP_OR_VIRTUAL": "代发/虚拟"
+        case "COMBINE_PARENT": "组合父码"
+        case "KIT_PARENT": "材料包父码"
+        case "UNLINKED": "未关联"
+        case "": riskLevel == "high" ? "缺货风险" : "库存健康"
         default: actionTag
         }
     }
 
+    /// 语义色调（bad | gold | good | accent | neutral）
+    public var actionTagToneKey: String {
+        switch actionTag.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "TRANSFER_SHEIN", "TRANSFER_SIXIAN", "EXPEDITE_PO", "URGENT_REORDER":
+            "bad"
+        case "REORDER_SOON", "OVERSTOCK_ALERT":
+            "gold"
+        case "HEALTHY", "NORMAL":
+            "good"
+        case "COMBINE_PARENT", "KIT_PARENT":
+            "accent"
+        case "CUSTOM_MADE", "PACKAGING_MATERIAL", "DROPSHIP_OR_VIRTUAL", "UNLINKED":
+            "neutral"
+        case "":
+            riskLevel == "high" ? "bad" : "good"
+        default:
+            "neutral"
+        }
+    }
+
     public var isUrgentRisk: Bool {
-        let tag = actionTag.uppercased()
-        return tag == "URGENT_REORDER" || tag == "EXPEDITE_PO" || riskLevel == "high" || (safetyStock > 0 && availableQty < safetyStock)
+        let tag = actionTag.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return ["URGENT_REORDER", "EXPEDITE_PO", "TRANSFER_SHEIN", "TRANSFER_SIXIAN"].contains(tag)
+            || riskLevel == "high"
+            || (safetyStock > 0 && availableQty < safetyStock)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1315,13 +1415,18 @@ public struct ScmClient: Sendable {
         return rows.enumerated().map { idx, row in
             var stringMap: [String: String] = [:]
             for (k, v) in row { if !(v is NSNull) { stringMap[k] = "\(v)" } }
+            // 1:1 对齐 Windows ScmWarehouseRowDto：真实仓名字段为 wms_co_name，可用库存为 order_able / qty
+            let whName = stringMap["wms_co_name"] ?? stringMap["warehouse_name"] ?? stringMap["wh_name"] ?? (stringMap["wms_co_id"].map { "仓库 #\($0)" } ?? "仓库 #\(idx + 1)")
+            let avail = stringMap["order_able"] ?? stringMap["qty"] ?? stringMap["available_qty"] ?? ""
+            let lock = stringMap["order_lock"] ?? ""
+            let metricText = lock.isEmpty || lock == "0" ? "可用 \(avail)" : "可用 \(avail) · 锁 \(lock)"
             return ScmGenericRowDTO(
                 id: "\(endpoint)-\(idx)",
-                primary: stringMap["warehouse_name"] ?? stringMap["wh_name"] ?? stringMap["sku_id"] ?? "仓库 #\(idx + 1)",
-                secondary: stringMap["sku_name"] ?? "",
-                metricLeft: stringMap["qty"] ?? stringMap["available_qty"] ?? stringMap["orderable"] ?? "",
-                metricRight: stringMap["order_lock"] ?? "",
-                status: stringMap["status"] ?? "在库",
+                primary: whName,
+                secondary: stringMap["sku_id"] ?? "",
+                metricLeft: metricText,
+                metricRight: lock,
+                status: "在库",
                 rawFields: stringMap
             )
         }

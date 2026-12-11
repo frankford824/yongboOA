@@ -14,10 +14,18 @@ public struct AssetWorkbenchView: View {
         public var id: String { rawValue }
     }
 
+    public enum MaterialBrowseTab: String, CaseIterable, Identifiable {
+        case browse = "目录浏览"
+        case systemSearch = "系统检索"
+        case clientMaterials = "客户端素材"
+        public var id: String { rawValue }
+    }
+
     let mode: AssetWorkbenchMode
     @Bindable var coordinator: AppCoordinator
 
     @State private var layoutMode: LayoutMode = .grid
+    @State private var materialBrowseTab: MaterialBrowseTab = .browse
     @State private var directories: [AssetDirectoryNodeDTO] = []
     @State private var selectedDirIds: Set<Int64> = []
     @State private var items: [AssetExplorerItemDTO] = []
@@ -27,6 +35,7 @@ public struct AssetWorkbenchView: View {
     @State private var supplementDateFilter: String = ""
     @State private var showDeletionsOnly: Bool = false
     @State private var uploadQueue: [LocalUploadCandidate] = []
+    @State private var isUploading = false
     @State private var previewRequest: NativeMediaPreviewRequest?
     @State private var isDropTargeted = false
     @State private var isLoading = false
@@ -41,8 +50,11 @@ public struct AssetWorkbenchView: View {
         let dateQ = supplementDateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
         return items.filter { item in
             let matchDelete = showDeletionsOnly ? item.isDeleted : !item.isDeleted
-            let matchDir = selectedDirIds.isEmpty || selectedDirIds.contains(item.directoryId)
-            let matchSource = operationSourceFilter == "all" || item.operationSource == operationSourceFilter
+            let matchDir: Bool = {
+                if mode == .materialLibrary || showDeletionsOnly { return true }
+                return selectedDirIds.isEmpty || selectedDirIds.contains(item.directoryId)
+            }()
+            let matchSource = mode == .materialLibrary || operationSourceFilter == "all" || item.operationSource == operationSourceFilter
             let matchDate = dateQ.isEmpty || (item.supplementDate?.contains(dateQ) == true)
             let matchSearch = q.isEmpty
                 || item.fileName.localizedCaseInsensitiveContains(q)
@@ -56,12 +68,30 @@ public struct AssetWorkbenchView: View {
         filteredItems.first { $0.id == selectedItemId } ?? filteredItems.first
     }
 
+    private var shouldShowRightInspector: Bool {
+        selectedItem != nil || (mode == .customDelivery && !uploadQueue.isEmpty)
+    }
+
     private var breadcrumbPath: String {
+        if mode == .materialLibrary {
+            if materialBrowseTab != .browse {
+                return "\(mode.title) / \(materialBrowseTab.rawValue)"
+            }
+            return materialFolderPath.isEmpty ? "\(mode.title) / 根目录" : "\(mode.title) / \(materialFolderPath)"
+        }
+        if showDeletionsOnly {
+            return "\(mode.title) / 删除溯源记录"
+        }
         if selectedDirIds.isEmpty {
             return "\(mode.title) / 全部目录"
         }
         let names = directories.filter { selectedDirIds.contains($0.id) }.map(\.name)
         return "\(mode.title) / \(names.joined(separator: " + "))"
+    }
+
+    private var loadTriggerId: String {
+        let dirKey = selectedDirIds.sorted().map(String.init).joined(separator: ",")
+        return "\(mode.rawValue)|\(coordinator.isDemoMode)|\(materialBrowseTab.rawValue)|\(materialFolderPath)|\(showDeletionsOnly)|\(operationSourceFilter)|\(dirKey)"
     }
 
     public var body: some View {
@@ -71,25 +101,29 @@ public struct AssetWorkbenchView: View {
             Divider().overlay(p.lineColor)
 
             HStack(spacing: 0) {
-                directoryTreeSidebar
-                    .frame(width: 224)
-                    .frame(maxHeight: .infinity)
+                if mode == .customDelivery || materialBrowseTab == .browse {
+                    directoryTreeSidebar
+                        .frame(width: 224)
+                        .frame(maxHeight: .infinity)
 
-                Rectangle().fill(p.lineColor).frame(width: 1)
+                    Rectangle().fill(p.lineColor).frame(width: 1)
+                }
 
                 centerExplorerPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                Rectangle().fill(p.lineColor).frame(width: 1)
+                if shouldShowRightInspector {
+                    Rectangle().fill(p.lineColor).frame(width: 1)
 
-                rightInspectorPane
-                    .frame(width: 320)
-                    .frame(maxHeight: .infinity)
+                    rightInspectorPane
+                        .frame(width: 320)
+                        .frame(maxHeight: .infinity)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(p.bgColor)
-        .task(id: "\(mode.rawValue)-\(coordinator.isDemoMode)") {
+        .task(id: loadTriggerId) {
             await loadExplorerData()
         }
         .sheet(item: $previewRequest) { req in
@@ -131,6 +165,17 @@ public struct AssetWorkbenchView: View {
             TextField("搜索文件名 / 上传人…", text: $searchText)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 175)
+                .onSubmit {
+                    Task { await loadExplorerData() }
+                }
+
+            Button {
+                Task { await loadExplorerData() }
+            } label: {
+                Label(isLoading ? "同步中…" : "刷新", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+            .disabled(isLoading)
 
             if mode == .customDelivery {
                 Button {
@@ -155,27 +200,49 @@ public struct AssetWorkbenchView: View {
 
     private var filterSubbar: some View {
         HStack(spacing: 10) {
-            Picker("来源", selection: $operationSourceFilter) {
-                Text("全部来源").tag("all")
-                Text("客户端直传").tag("client_upload")
-                Text("员工自助补录").tag("self_supplement")
-                Text("任务归档").tag("task_archive")
+            if mode == .materialLibrary {
+                Picker("浏览方式", selection: $materialBrowseTab) {
+                    ForEach(MaterialBrowseTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 260)
+
+                if materialBrowseTab == .browse && !materialFolderPath.isEmpty {
+                    Button {
+                        let parent = (materialFolderPath as NSString).deletingLastPathComponent
+                        materialFolderPath = parent == "/" || parent == "." ? "" : parent
+                    } label: {
+                        Label("返回上级", systemImage: "arrow.up.left")
+                    }
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                }
+            } else {
+                Picker("来源", selection: $operationSourceFilter) {
+                    Text("全部来源").tag("all")
+                    Text("客户端直传").tag("client_upload")
+                    Text("员工自助补录").tag("self_supplement")
+                    Text("任务归档").tag("task_archive")
+                }
+                .labelsHidden()
+                .frame(width: 130)
+
+                TextField("补录日期（如 2026-12）", text: $supplementDateFilter)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 165)
+                    .onSubmit { Task { await loadExplorerData() } }
+
+                Toggle("仅看删除溯源", isOn: $showDeletionsOnly)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
             }
-            .labelsHidden()
-            .frame(width: 130)
-
-            TextField("补录日期（如 2026-12）", text: $supplementDateFilter)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 165)
-
-            Toggle("删除溯源视图（view=deletions）", isOn: $showDeletionsOnly)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
 
             Spacer()
 
-            if !selectedDirIds.isEmpty {
+            if mode == .customDelivery && !selectedDirIds.isEmpty {
                 Button("清除多目录筛选（\(selectedDirIds.count)）") {
                     selectedDirIds.removeAll()
                 }
@@ -189,7 +256,7 @@ public struct AssetWorkbenchView: View {
     private var directoryTreeSidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("目录筛选（支持多选）")
+                Text(mode == .materialLibrary ? "素材目录" : "目录筛选（支持多选）")
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5), weight: .semibold))
                     .foregroundStyle(p.mutedColor)
                 Spacer()
@@ -199,34 +266,47 @@ public struct AssetWorkbenchView: View {
 
             ScrollView {
                 VStack(spacing: 4) {
+                    let isRootActive = mode == .materialLibrary ? materialFolderPath.isEmpty : selectedDirIds.isEmpty
                     Button {
-                        selectedDirIds.removeAll()
+                        if mode == .materialLibrary {
+                            materialFolderPath = ""
+                        } else {
+                            selectedDirIds.removeAll()
+                        }
                     } label: {
                         HStack {
                             Image(systemName: "folder.fill")
-                                .foregroundStyle(selectedDirIds.isEmpty ? p.accentColor : p.subColor)
-                            Text("全部目录")
-                                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: selectedDirIds.isEmpty ? .semibold : .regular))
+                                .foregroundStyle(isRootActive ? p.accentColor : p.subColor)
+                            Text(mode == .materialLibrary ? "根目录" : "全部目录")
+                                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: isRootActive ? .semibold : .regular))
                                 .foregroundStyle(p.fgColor)
                             Spacer()
-                            Text("\(items.filter { !$0.isDeleted }.count)")
+                            Text("\(items.count)")
                                 .font(.caption)
                                 .foregroundStyle(p.mutedColor)
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(selectedDirIds.isEmpty ? p.accentSoftColor : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                        .background(isRootActive ? p.accentSoftColor : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
 
                     ForEach(directories) { dir in
-                        let checked = selectedDirIds.contains(dir.id)
+                        let checked = mode == .materialLibrary
+                            ? materialFolderPath == dir.path
+                            : selectedDirIds.contains(dir.id)
                         Button {
-                            if checked { selectedDirIds.remove(dir.id) } else { selectedDirIds.insert(dir.id) }
+                            if mode == .materialLibrary {
+                                materialFolderPath = dir.path
+                            } else {
+                                if checked { selectedDirIds.remove(dir.id) } else { selectedDirIds.insert(dir.id) }
+                            }
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                    .foregroundStyle(checked ? p.accentColor : p.mutedColor)
+                                if mode == .customDelivery {
+                                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                        .foregroundStyle(checked ? p.accentColor : p.mutedColor)
+                                }
                                 Image(systemName: "folder")
                                     .foregroundStyle(checked ? p.accentColor : p.subColor)
                                 Text(dir.name)
@@ -253,13 +333,38 @@ public struct AssetWorkbenchView: View {
 
     private var centerExplorerPane: some View {
         ScrollView {
-            if filteredItems.isEmpty {
+            if isLoading && items.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在同步\(mode.title)数据…")
+                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
+                        .foregroundStyle(p.mutedColor)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(60)
+            } else if let loadError, items.isEmpty {
+                VStack(spacing: 14) {
+                    YongboEmptyStateCard(
+                        symbol: "exclamationmark.triangle.fill",
+                        title: "\(mode.title)加载失败",
+                        detail: loadError,
+                        settings: settings
+                    )
+                    Button {
+                        Task { await loadExplorerData() }
+                    } label: {
+                        Label("重新加载", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
+                }
+                .padding(28)
+            } else if filteredItems.isEmpty {
                 YongboEmptyStateCard(
                     symbol: showDeletionsOnly ? "trash.slash" : "folder",
                     title: showDeletionsOnly ? "暂无删除溯源记录" : "当前目录下暂无文件",
                     detail: mode == .customDelivery
-                        ? "可将本地作品文件夹直接拖入此处，系统会自动过滤 .DS_Store 并按顶层作品分组上传。"
-                        : "请调整目录筛选或搜索条件。",
+                        ? "可将本地作品文件夹直接拖入此处，或点击右上角「上传文件/目录」，系统会自动过滤 .DS_Store 并按顶层作品分组上传。"
+                        : "请切换上方「目录浏览 / 系统检索 / 客户端素材」或输入关键词检索。",
                     settings: settings
                 )
                 .padding(28)
@@ -468,12 +573,16 @@ public struct AssetWorkbenchView: View {
                 }
 
                 Button {
-                    commitUploadQueue()
+                    Task { await commitUploadQueue() }
                 } label: {
-                    Label("提交上传（\(uploadQueue.count) 文件 / \(groups.count) 组）", systemImage: "icloud.and.arrow.up.fill")
-                        .frame(maxWidth: .infinity)
+                    Label(
+                        isUploading ? "正在上传并提交…" : "提交上传（\(uploadQueue.count) 文件 / \(groups.count) 组）",
+                        systemImage: isUploading ? "arrow.triangle.2.circlepath" : "icloud.and.arrow.up.fill"
+                    )
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(YongboButtonStyle(.primary, settings: settings))
+                .disabled(isUploading)
             }
         }
     }
@@ -585,29 +694,48 @@ public struct AssetWorkbenchView: View {
         }
     }
 
-    private func commitUploadQueue() {
-        let nowId = (items.map(\.id).max() ?? 1000) + 1
-        for (idx, candidate) in uploadQueue.enumerated() {
-            let ext = candidate.fullURL.pathExtension
-            items.insert(
-                AssetExplorerItemDTO(
-                    id: nowId + Int64(idx),
-                    directoryId: selectedDirIds.first ?? (directories.first?.id ?? 1),
-                    directoryName: directories.first(where: { $0.id == (selectedDirIds.first ?? 1) })?.name ?? "默认目录",
-                    fileName: candidate.displayName,
-                    fileExt: ext.isEmpty ? "bin" : ext,
-                    fileSize: candidate.sizeBytes,
-                    uploaderName: coordinator.currentUserDisplayName,
-                    difficultyLevel: candidate.difficultyLevel,
-                    operationSource: "client_upload",
-                    uploadedAt: "刚刚"
-                ),
-                at: 0
-            )
+    private func commitUploadQueue() async {
+        guard !uploadQueue.isEmpty else { return }
+        if coordinator.isDemoMode {
+            let nowId = (items.map(\.id).max() ?? 1000) + 1
+            for (idx, candidate) in uploadQueue.enumerated() {
+                let ext = candidate.fullURL.pathExtension
+                items.insert(
+                    AssetExplorerItemDTO(
+                        id: nowId + Int64(idx),
+                        directoryId: selectedDirIds.first ?? (directories.first?.id ?? 1),
+                        directoryName: directories.first(where: { $0.id == (selectedDirIds.first ?? 1) })?.name ?? "默认目录",
+                        fileName: candidate.displayName,
+                        fileExt: ext.isEmpty ? "bin" : ext,
+                        fileSize: candidate.sizeBytes,
+                        uploaderName: coordinator.currentUserDisplayName,
+                        difficultyLevel: candidate.difficultyLevel,
+                        operationSource: "client_upload",
+                        uploadedAt: "刚刚"
+                    ),
+                    at: 0
+                )
+            }
+            let uploadedCount = uploadQueue.count
+            uploadQueue.removeAll()
+            coordinator.showToast("演示模式：已完成 \(uploadedCount) 个文件上传与计件归档", symbol: "checkmark.circle.fill")
+            return
         }
-        let uploadedCount = uploadQueue.count
-        uploadQueue.removeAll()
-        coordinator.showToast("已完成 \(uploadedCount) 个文件上传与计件归档", symbol: "checkmark.circle.fill")
+
+        isUploading = true
+        defer { isUploading = false }
+        let targetDirId = selectedDirIds.first(where: { $0 > 0 })
+        do {
+            let count = try await coordinator.facade.tasksAndAssets.uploadAndSubmitCandidates(
+                uploadQueue,
+                uploadDirectoryId: targetDirId
+            )
+            uploadQueue.removeAll()
+            coordinator.showToast("已上传并提交 \(count) 个文件至服务器", symbol: "checkmark.circle.fill")
+            await loadExplorerData()
+        } catch {
+            coordinator.showToast("上传失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
+        }
     }
 
     private func exportLedgerXlsx() {
@@ -657,53 +785,77 @@ public struct AssetWorkbenchView: View {
 
         do {
             if mode == .customDelivery {
-                async let dirsTask = coordinator.facade.tasksAndAssets.listDriveDirectories()
-                async let filesTask = coordinator.facade.tasksAndAssets.listDriveItems(
-                    dirIds: Array(selectedDirIds),
-                    operationSource: operationSourceFilter == "all" ? nil : operationSourceFilter,
-                    supplementDate: supplementDateFilter.isEmpty ? nil : supplementDateFilter,
-                    query: q.isEmpty ? nil : q
-                )
-                let (dirs, files) = try await (dirsTask, filesTask)
-                directories = dirs
-                items = files
-            } else {
-                let res = try await coordinator.facade.tasksAndAssets.browseMaterials(
-                    path: materialFolderPath,
-                    query: q.isEmpty ? nil : q
-                )
-                directories = res.folders.enumerated().map { idx, folder in
-                    AssetDirectoryNodeDTO(
-                        id: Int64(idx + 1),
-                        name: folder.name.isEmpty ? folder.path : folder.name,
-                        path: folder.path,
-                        itemCount: folder.fileCount
+                if showDeletionsOnly {
+                    let deleted = try await coordinator.facade.tasksAndAssets.listDeletionItems(
+                        date: supplementDateFilter.trimmingCharacters(in: .whitespacesAndNewlines)
                     )
+                    items = deleted
+                } else {
+                    var dirsLoaded: [AssetDirectoryNodeDTO] = directories
+                    if let d = try? await coordinator.facade.tasksAndAssets.listDriveDirectories() {
+                        dirsLoaded = d
+                    }
+                    let files = try await coordinator.facade.tasksAndAssets.listDriveItems(
+                        dirIds: Array(selectedDirIds),
+                        operationSource: operationSourceFilter == "all" ? nil : operationSourceFilter,
+                        supplementDate: supplementDateFilter.isEmpty ? nil : supplementDateFilter,
+                        query: q.isEmpty ? nil : q
+                    )
+                    directories = dirsLoaded
+                    items = files
                 }
-                items = res.files.map { row in
-                    let name = row.displayName
-                    let ext = (name as NSString).pathExtension.lowercased()
-                    return AssetExplorerItemDTO(
-                        id: row.id,
-                        directoryId: 0,
-                        directoryName: row.sourceLabel ?? row.originPath ?? "成品素材库",
-                        fileName: name,
-                        fileExt: ext.isEmpty ? "file" : ext,
-                        fileSize: 0,
-                        uploaderName: row.createdByName ?? "成员",
-                        difficultyLevel: row.primarySkuCode ?? row.skuCode ?? "标准",
-                        operationSource: row.sourceType ?? "task_archive",
-                        uploadedAt: TaskMapper.formatShortTime(TaskMapper.parseDate(row.createdAt)),
-                        previewUrl: row.previewUrl,
-                        downloadUrl: row.downloadUrl,
-                        isDeleted: false
+            } else {
+                func mapMaterialRows(_ rows: [SystemAssetRowDTO]) -> [AssetExplorerItemDTO] {
+                    rows.map { row in
+                        let name = row.displayName
+                        let ext = (name as NSString).pathExtension.lowercased()
+                        return AssetExplorerItemDTO(
+                            id: row.id,
+                            directoryId: 0,
+                            directoryName: row.sourceLabel ?? row.originPath ?? "成品素材库",
+                            fileName: name,
+                            fileExt: ext.isEmpty ? "file" : ext,
+                            fileSize: 0,
+                            uploaderName: row.createdByName ?? "成员",
+                            difficultyLevel: row.primarySkuCode ?? row.skuCode ?? "标准",
+                            operationSource: row.sourceType ?? "task_archive",
+                            uploadedAt: TaskMapper.formatShortTime(TaskMapper.parseDate(row.createdAt)),
+                            previewUrl: row.previewUrl,
+                            downloadUrl: row.downloadUrl,
+                            isDeleted: false
+                        )
+                    }
+                }
+
+                switch materialBrowseTab {
+                case .browse:
+                    let res = try await coordinator.facade.tasksAndAssets.browseMaterials(
+                        path: materialFolderPath
                     )
+                    directories = res.folders.enumerated().map { idx, folder in
+                        AssetDirectoryNodeDTO(
+                            id: Int64(idx + 1),
+                            name: folder.name.isEmpty ? folder.path : folder.name,
+                            path: folder.path,
+                            itemCount: folder.fileCount
+                        )
+                    }
+                    items = mapMaterialRows(res.files)
+                case .systemSearch:
+                    let rows = try await coordinator.facade.tasksAndAssets.searchSystemAssets(
+                        query: q.isEmpty ? nil : q
+                    )
+                    items = mapMaterialRows(rows)
+                case .clientMaterials:
+                    let rows = try await coordinator.facade.tasksAndAssets.searchClientMaterials(
+                        query: q.isEmpty ? nil : q
+                    )
+                    items = mapMaterialRows(rows)
                 }
             }
             selectedItemId = items.first?.id
         } catch {
             loadError = error.localizedDescription
-            directories = []
             items = []
             coordinator.showToast("\(mode.title)加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
         }

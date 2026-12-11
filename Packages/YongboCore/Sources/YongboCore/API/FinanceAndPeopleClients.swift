@@ -966,9 +966,10 @@ public struct OnboardingApplicationDTO: Identifiable, Equatable, Sendable, Codab
     public var plannedJoinDate: String
     public var state: String
     public var presetCode: String
+    public var version: Int
 
     enum CodingKeys: String, CodingKey {
-        case id, department, position, state, status
+        case id, department, position, state, status, version
         case caseNo = "case_no"
         case candidateName = "candidate_name"
         case departmentName = "department_name"
@@ -977,7 +978,7 @@ public struct OnboardingApplicationDTO: Identifiable, Equatable, Sendable, Codab
         case presetCode = "preset_code"
     }
 
-    public init(id: String = "", caseNo: String = "", candidateName: String = "", department: String = "", position: String = "", plannedJoinDate: String = "", state: String = "审批中", presetCode: String = "") {
+    public init(id: String = "", caseNo: String = "", candidateName: String = "", department: String = "", position: String = "", plannedJoinDate: String = "", state: String = "审批中", presetCode: String = "", version: Int = 1) {
         self.id = id
         self.caseNo = caseNo
         self.candidateName = candidateName
@@ -986,6 +987,7 @@ public struct OnboardingApplicationDTO: Identifiable, Equatable, Sendable, Codab
         self.plannedJoinDate = plannedJoinDate
         self.state = state
         self.presetCode = presetCode
+        self.version = version
     }
 
     public init(from decoder: Decoder) throws {
@@ -1005,6 +1007,7 @@ public struct OnboardingApplicationDTO: Identifiable, Equatable, Sendable, Codab
         let rawSt = !st1.isEmpty ? st1 : st2
         state = Self.mapStatus(rawSt)
         presetCode = (try? c.decode(String.self, forKey: .presetCode)) ?? ""
+        version = (try? c.decode(Int.self, forKey: .version)) ?? 1
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1017,6 +1020,7 @@ public struct OnboardingApplicationDTO: Identifiable, Equatable, Sendable, Codab
         try c.encode(plannedJoinDate, forKey: .plannedJoinDate)
         try c.encode(state, forKey: .status)
         try c.encode(presetCode, forKey: .presetCode)
+        try c.encode(version, forKey: .version)
     }
 
     private static func mapStatus(_ raw: String) -> String {
@@ -1041,15 +1045,16 @@ public struct PeopleClient: Sendable {
         self.transport = transport
     }
 
+    /// 1:1 对齐 Windows Personnel.cs:91：花名册真实接口是 `GET /oa-api/people/roster`。
     public func listPeople(query: String? = nil, page: Int = 1, pageSize: Int = 100) async throws -> [OaPersonRecordDTO] {
         struct Page: Decodable, Sendable { let items: [OaPersonRecordDTO]? }
-        let path = YongboHTTPTransport.buildQuery("/oa-api/people", parameters: [
+        let path = YongboHTTPTransport.buildQuery("/oa-api/people/roster", parameters: [
             ("q", query),
             ("page", String(page)),
             ("page_size", String(pageSize))
         ])
         let resp: ApiDataEnvelope<Page> = try await transport.sendJSON(
-            method: "GET", pathAndQuery: path, pathTemplate: "/oa-api/people"
+            method: "GET", pathAndQuery: path, pathTemplate: "/oa-api/people/roster"
         )
         return resp.data?.items ?? []
     }
@@ -1067,5 +1072,22 @@ public struct PeopleClient: Sendable {
             pathTemplate: "/oa-api/onboarding/cases"
         )
         return resp.data?.items ?? []
+    }
+
+    /// 1:1 对齐 Windows OnboardingClient.DecideCaseAsync (`POST /oa-api/onboarding/cases/{id}/decision`)
+    public func decideOnboardingCase(id: String, action: String, comment: String = "", version: Int = 1) async throws -> OnboardingApplicationDTO? {
+        struct DecisionBody: Encodable, Sendable {
+            let action: String
+            let comment: String
+            let version: Int
+        }
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let resp: ApiDataEnvelope<OnboardingApplicationDTO> = try await transport.sendJSON(
+            method: "POST",
+            pathAndQuery: "/oa-api/onboarding/cases/\(escaped)/decision",
+            pathTemplate: "/oa-api/onboarding/cases/{id}/decision",
+            body: DecisionBody(action: action, comment: comment, version: version)
+        )
+        return resp.data
     }
 }

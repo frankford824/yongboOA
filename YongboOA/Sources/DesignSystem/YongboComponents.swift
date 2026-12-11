@@ -118,7 +118,19 @@ public struct YongboPlatformChip: View {
             settings.currentPalette.subColor
         }
 
-        let shortText = platform.isEmpty ? "店铺" : String(platform.prefix(3))
+        let shortText: String = {
+            let trimmed = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return "店铺" }
+            if trimmed.contains("淘宝天猫") || (lower.contains("淘宝") && lower.contains("天猫")) { return "淘天" }
+            if lower.contains("天猫") || lower.contains("tmall") { return "天猫" }
+            if lower.contains("淘宝") || lower.contains("taobao") { return "淘宝" }
+            if lower.contains("拼多多") || lower.contains("pdd") { return "拼多多" }
+            if lower.contains("小红书") || lower.contains("xhs") { return "小红书" }
+            if lower.contains("抖音") || lower.contains("dy") { return "抖音" }
+            if lower.contains("1688") { return "1688" }
+            if lower.contains("京东") || lower.contains("jd") { return "京东" }
+            return trimmed.count <= 3 ? trimmed : String(trimmed.prefix(2))
+        }()
         Text(shortText)
             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(10), weight: .bold))
             .foregroundStyle(tint)
@@ -592,6 +604,7 @@ public struct AppearancePopoverView: View {
         }
         .padding(16)
         .frame(width: 310)
+        .background(p.cardColor)
     }
 }
 

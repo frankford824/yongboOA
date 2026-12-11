@@ -10,6 +10,8 @@ public struct OrdersView: View {
     @State private var isLoading = false
     @State private var orders: [OaOrderDetailRowDTO] = []
     @State private var selectedOrder: OaOrderDetailRowDTO?
+    @State private var orderLines: [OaOrderHistoricalLineDTO] = []
+    @State private var isLoadingLines = false
     @State private var hasMore = false
     @State private var offset = 0
 
@@ -20,12 +22,12 @@ public struct OrdersView: View {
         orders.reduce(0) { $0 + $1.payableAmount.value }
     }
 
-    private var totalVerifiedCost: Decimal {
-        orders.reduce(0) { $0 + $1.costVerifiedTotal.value }
+    private var totalCollected: Decimal {
+        orders.reduce(0) { $0 + $1.collectedAmount.value }
     }
 
-    private var totalVerifiedGross: Decimal {
-        orders.reduce(0) { $0 + $1.verifiedGross.value }
+    private var brushOrAbnormalCount: Int {
+        orders.filter { $0.isBrush || !$0.isValid || $0.status.contains("退") || $0.status.contains("异") }.count
     }
 
     public var body: some View {
@@ -44,7 +46,7 @@ public struct OrdersView: View {
                 if let order = selectedOrder {
                     Rectangle().fill(p.lineColor).frame(width: 1)
                     orderInspector(order)
-                        .frame(width: 340)
+                        .frame(width: 356)
                         .frame(maxHeight: .infinity)
                 }
             }
@@ -53,6 +55,13 @@ public struct OrdersView: View {
         .background(p.bgColor)
         .task(id: "\(rangeDays)-\(coordinator.selectedShopId ?? "all")-\(coordinator.isDemoMode)") {
             await loadOrders(reset: true)
+        }
+        .task(id: "\(selectedOrder?.id ?? "")-\(coordinator.isDemoMode)") {
+            if let order = selectedOrder {
+                await loadOrderLines(for: order)
+            } else {
+                orderLines = []
+            }
         }
     }
 
@@ -99,10 +108,10 @@ public struct OrdersView: View {
     }
 
     private var kpiRow: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
             YongboKpiCard(
                 title: "已加载订单数",
-                value: "\(orders.count)",
+                value: orders.count.formatted(),
                 subtitle: hasMore ? "还有更多分页记录" : "已展示当前范围全部记录",
                 sfSymbol: "list.bullet.rectangle.portrait",
                 tone: .accent,
@@ -117,19 +126,19 @@ public struct OrdersView: View {
                 settings: settings
             )
             YongboKpiCard(
-                title: "核验成本",
-                value: coordinator.canViewCostData ? ApiValueHelpers.formatYuan(totalVerifiedCost) : "已脱敏",
-                subtitle: coordinator.canViewCostData ? "已匹配 SKU 成本总额" : "需开启 can_view_cost 权限",
-                sfSymbol: "shippingbox",
-                tone: coordinator.canViewCostData ? .neutral : .gold,
+                title: "实收金额汇总",
+                value: ApiValueHelpers.formatYuan(totalCollected),
+                subtitle: "ERP 实收 / 支付到账口径",
+                sfSymbol: "banknote",
+                tone: .neutral,
                 settings: settings
             )
             YongboKpiCard(
-                title: "核验毛利",
-                value: coordinator.canViewCostData ? ApiValueHelpers.formatYuan(totalVerifiedGross) : "已脱敏",
-                subtitle: coordinator.canViewCostData ? "实付减去已核验成本" : "需开启 can_view_cost 权限",
-                sfSymbol: "chart.line.uptrend.xyaxis",
-                tone: coordinator.canViewCostData ? .good : .gold,
+                title: "补单 / 异常单数",
+                value: brushOrAbnormalCount.formatted(),
+                subtitle: "选中订单可查看商品 SKU 成本行",
+                sfSymbol: "exclamationmark.bubble",
+                tone: brushOrAbnormalCount > 0 ? .gold : .good,
                 settings: settings
             )
         }
@@ -146,10 +155,8 @@ public struct OrdersView: View {
                     .frame(width: 84, alignment: .center)
                 Text("实付金额")
                     .frame(width: 100, alignment: .trailing)
-                if coordinator.canViewCostData {
-                    Text("核验毛利")
-                        .frame(width: 100, alignment: .trailing)
-                }
+                Text("实收金额")
+                    .frame(width: 100, alignment: .trailing)
             }
             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5), weight: .semibold))
             .foregroundStyle(p.mutedColor)
@@ -197,7 +204,7 @@ public struct OrdersView: View {
 
                                     YongboStatusPill(
                                         row.status.isEmpty ? "已发货" : row.status,
-                                        tone: row.status.contains("退") ? .bad : (row.status.contains("待") ? .gold : .good),
+                                        tone: row.status.contains("退") || row.status.contains("取消") ? .bad : (row.status.contains("待") || row.status.contains("异") ? .gold : .good),
                                         settings: settings
                                     )
                                     .frame(width: 84)
@@ -207,12 +214,10 @@ public struct OrdersView: View {
                                         .foregroundStyle(p.fgColor)
                                         .frame(width: 100, alignment: .trailing)
 
-                                    if coordinator.canViewCostData {
-                                        Text(ApiValueHelpers.formatYuan(row.verifiedGross.value))
-                                            .font(.system(size: settings.scaleUI(12), weight: .medium, design: .rounded))
-                                            .foregroundStyle(row.verifiedGross.value >= 0 ? p.goodColor : p.badColor)
-                                            .frame(width: 100, alignment: .trailing)
-                                    }
+                                    Text(row.collectedAmount.value > 0 ? ApiValueHelpers.formatYuan(row.collectedAmount.value) : "—")
+                                        .font(.system(size: settings.scaleUI(12), weight: .medium, design: .rounded))
+                                        .foregroundStyle(row.collectedAmount.value > 0 ? p.goodColor : p.mutedColor)
+                                        .frame(width: 100, alignment: .trailing)
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
@@ -239,7 +244,13 @@ public struct OrdersView: View {
     }
 
     private func orderInspector(_ order: OaOrderDetailRowDTO) -> some View {
-        ScrollView {
+        let lineCostTotal = orderLines.reduce(Decimal(0)) { acc, line in
+            acc + (ApiValueHelpers.parseDecimal(line.costAmount) ?? 0)
+        }
+        let effectiveCost = lineCostTotal > 0 ? lineCostTotal : order.costVerifiedTotal.value
+        let effectiveGross = lineCostTotal > 0 ? (order.payableAmount.value - lineCostTotal) : order.verifiedGross.value
+
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("订单详情")
@@ -280,12 +291,66 @@ public struct OrdersView: View {
                         inspectorKV("实收金额", ApiValueHelpers.formatYuan(order.collectedAmount.value))
                     }
                     if coordinator.canViewCostData {
-                        inspectorKV("核验成本", ApiValueHelpers.formatYuan(order.costVerifiedTotal.value))
-                        inspectorKV("核验毛利", ApiValueHelpers.formatYuan(order.verifiedGross.value))
+                        inspectorKV("核验成本", effectiveCost > 0 ? ApiValueHelpers.formatYuan(effectiveCost) : "未核验 / 暂无")
+                        inspectorKV("核验毛利", effectiveCost > 0 ? ApiValueHelpers.formatYuan(effectiveGross) : "—")
                     } else {
                         Text("当前账号未开启成本可见权限，成本与毛利字段已自动脱敏。")
                             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
                             .foregroundStyle(p.goldColor)
+                    }
+                }
+                .padding(14)
+                .background(p.feedColor, in: RoundedRectangle(cornerRadius: 12))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("商品 SKU 明细（\(orderLines.count)）")
+                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: .semibold))
+                            .foregroundStyle(p.subColor)
+                        Spacer()
+                        if isLoadingLines {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+
+                    if orderLines.isEmpty && !isLoadingLines {
+                        Text("该订单暂未返回 SKU 成本明细行。")
+                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
+                            .foregroundStyle(p.mutedColor)
+                    } else {
+                        ForEach(orderLines) { line in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(line.sku.isEmpty ? "未编码 SKU" : line.sku)
+                                        .font(.system(size: settings.scaleUI(11.5), weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(p.fgColor)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("×\(line.quantity)")
+                                        .font(.system(size: settings.scaleUI(11.5), weight: .bold, design: .rounded))
+                                        .foregroundStyle(p.accentColor)
+                                }
+                                if !line.productName.isEmpty {
+                                    Text(line.productName)
+                                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
+                                        .foregroundStyle(p.subColor)
+                                        .lineLimit(2)
+                                }
+                                if coordinator.canViewCostData {
+                                    HStack(spacing: 8) {
+                                        Text("单价成本 \(line.unitCost.isEmpty ? "—" : "¥\(line.unitCost)")")
+                                        Text("小计 \(line.costAmount.isEmpty ? "—" : "¥\(line.costAmount)")")
+                                        if !line.costStatus.isEmpty {
+                                            Text("· \(line.costStatus)")
+                                        }
+                                    }
+                                    .font(.system(size: settings.scaleUI(10.5), design: .monospaced))
+                                    .foregroundStyle(p.mutedColor)
+                                }
+                            }
+                            .padding(9)
+                            .background(p.cardColor, in: RoundedRectangle(cornerRadius: 8))
+                        }
                     }
                 }
                 .padding(14)
@@ -361,6 +426,30 @@ public struct OrdersView: View {
             if selectedOrder == nil { selectedOrder = orders.first }
         } catch {
             coordinator.showToast("订单拉取失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
+        }
+    }
+
+    private func loadOrderLines(for order: OaOrderDetailRowDTO) async {
+        if coordinator.isDemoMode {
+            orderLines = []
+            return
+        }
+        guard !order.onlineOrderNo.isEmpty else {
+            orderLines = []
+            return
+        }
+        isLoadingLines = true
+        defer { isLoadingLines = false }
+        let (from, to) = dateRangeStrings()
+        do {
+            orderLines = try await coordinator.facade.dashboard.listOrderLines(
+                from: from,
+                to: to,
+                shopId: order.shopId,
+                onlineOrderNo: order.onlineOrderNo
+            )
+        } catch {
+            orderLines = []
         }
     }
 }

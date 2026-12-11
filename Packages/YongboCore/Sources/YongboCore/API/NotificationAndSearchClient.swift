@@ -485,10 +485,31 @@ public enum NotificationMapper {
         case "supplement_submitted": "计件补录申请"
         case "supplement_approved": "计件补录已通过"
         case "supplement_rejected": "计件补录已驳回"
-        case "asset_uploaded", "upload_completed": "定制交稿已上传"
+        case "asset_uploaded", "upload_completed", "asset_workbench_submission_created", "submission_created":
+            "提交了定制交稿"
+        case "asset_workbench_submission_voided", "submission_voided":
+            "定制交稿已作废"
+        case "asset_workbench_file_deleted", "drive_file_deleted", "files_batch_deleted":
+            "删除了交付文件"
+        case "asset_workbench_file_moved", "files_batch_moved":
+            "移动了交付文件"
+        case "asset_workbench_batch_generated":
+            "计件结算批次已生成"
+        case "asset_workbench_batch_confirmed":
+            "计件结算批次已确认"
+        case "asset_workbench_batch_cancelled":
+            "计件结算批次已取消"
+        case "asset_workbench_supplement_created", "supplement_created":
+            "提交了计件补录"
+        case "asset_workbench_supplement_deleted":
+            "计件补录已移除"
+        case "asset_workbench_pricing_updated":
+            "计件核价已更新"
+        case "asset_workbench_qc_imported", "error_import_created":
+            "质检差错已导入"
         case "asset_upload_failed", "sync_failed": "资产同步异常"
         default:
-            rawType.isEmpty ? "工作台通知" : rawType
+            rawType.isEmpty ? "工作台通知" : rawType.replacingOccurrences(of: "_", with: " ")
         }
     }
 
@@ -611,16 +632,33 @@ public enum NotificationMapper {
             ? rawTitle!
             : mapEventTypeLabel(dto.notificationType)
 
-        let refCode = dto.payload?["batch_no"]?.stringValue
+        let refCode = dto.payload?["submission_no"]?.stringValue
+            ?? dto.payload?["batch_no"]?.stringValue
             ?? dto.payload?["order_no"]?.stringValue
             ?? dto.payload?["file_name"]?.stringValue
+            ?? dto.payload?["filename"]?.stringValue
             ?? ""
+        let ownerName = dto.payload?["owner_name"]?.stringValue
+            ?? dto.payload?["actor_display_name"]?.stringValue
+            ?? dto.payload?["actor_name"]?.stringValue
+            ?? ""
+        let dirName = dto.payload?["directory_name"]?.stringValue
+            ?? dto.payload?["upload_directory_name"]?.stringValue
+            ?? ""
+        let fileCount = dto.payload?["file_count"]?.stringValue
+            ?? dto.payload?["item_count"]?.stringValue
+            ?? ""
+        let bizMonth = dto.payload?["business_month"]?.stringValue ?? ""
         let msg = dto.payload?["message"]?.stringValue
             ?? dto.payload?["reason"]?.stringValue
             ?? ""
 
         var subParts: [String] = []
+        if !ownerName.isEmpty { subParts.append(ownerName) }
         if !refCode.isEmpty { subParts.append(refCode) }
+        if !dirName.isEmpty { subParts.append(dirName) }
+        if !fileCount.isEmpty { subParts.append("共 \(fileCount) 项") }
+        if !bizMonth.isEmpty { subParts.append(bizMonth) }
         if !msg.isEmpty && msg.caseInsensitiveCompare(refCode) != .orderedSame {
             subParts.append(msg)
         }

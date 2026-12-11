@@ -10,6 +10,8 @@ public struct MainWorkspaceView: View {
     @Environment(\.openSettings) private var openSettings
 
     @State private var showAppearancePopover: Bool = false
+    @State private var showShopScopePopover: Bool = false
+    @State private var showAccountMenuPopover: Bool = false
 
     private var settings: AppSettings { coordinator.settings }
     private var p: ThemePalette { settings.currentPalette }
@@ -191,32 +193,8 @@ public struct MainWorkspaceView: View {
     }
 
     private var shopScopeSelector: some View {
-        Menu {
-            Button {
-                coordinator.selectedShopId = nil
-            } label: {
-                if coordinator.selectedShopId == nil {
-                    Label("全部店铺", systemImage: "checkmark")
-                } else {
-                    Text("全部店铺")
-                }
-            }
-
-            if !coordinator.shops.isEmpty {
-                Divider()
-                ForEach(coordinator.shops) { shop in
-                    Button {
-                        coordinator.selectedShopId = shop.shopId
-                    } label: {
-                        let labelText = shop.platform.isEmpty ? shop.shopName : "\(shop.shopName)（\(shop.platform)）"
-                        if coordinator.selectedShopId == shop.shopId {
-                            Label(labelText, systemImage: "checkmark")
-                        } else {
-                            Text(labelText)
-                        }
-                    }
-                }
-            }
+        Button {
+            showShopScopePopover.toggle()
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "storefront.fill")
@@ -236,12 +214,68 @@ public struct MainWorkspaceView: View {
                     .font(.caption2)
                     .foregroundStyle(p.mutedColor)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(p.cardColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.lineColor, lineWidth: 1))
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        .buttonStyle(.plain)
+        .popover(isPresented: $showShopScopePopover, arrowEdge: .trailing) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("切换店铺视角")
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5), weight: .semibold))
+                    .foregroundStyle(p.mutedColor)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        scopeOptionRow(title: "全部店铺", isSelected: coordinator.selectedShopId == nil) {
+                            coordinator.selectedShopId = nil
+                            showShopScopePopover = false
+                        }
+                        if !coordinator.shops.isEmpty {
+                            Divider().overlay(p.lineColor).padding(.vertical, 4)
+                            ForEach(coordinator.shops) { shop in
+                                let labelText = shop.platform.isEmpty ? shop.shopName : "\(shop.shopName)（\(shop.platform)）"
+                                scopeOptionRow(title: labelText, isSelected: coordinator.selectedShopId == shop.shopId) {
+                                    coordinator.selectedShopId = shop.shopId
+                                    showShopScopePopover = false
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 320)
+            }
+            .padding(8)
+            .frame(width: 248)
+            .background(p.cardColor)
+        }
+    }
+
+    private func scopeOptionRow(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: isSelected ? "checkmark" : "")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(p.accentColor)
+                    .frame(width: 14)
+                Text(title)
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? p.accentColor : p.fgColor)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(isSelected ? p.accentSoftColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var sidebarFooter: some View {
@@ -268,66 +302,100 @@ public struct MainWorkspaceView: View {
 
             Spacer()
 
-            Menu {
-                Button {
-                    openSettings()
-                } label: {
-                    Label("偏好设置…", systemImage: "gearshape")
-                }
-
-                Button {
-                    coordinator.openModule(.inbox)
-                } label: {
-                    Label("通知中心（\(coordinator.unreadNotificationCount)）", systemImage: "bell")
-                }
-
-                Divider()
-
-                Button(role: .destructive) {
-                    Task { await coordinator.logout(clearSavedCredential: false) }
-                } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-
-                if settings.autoLoginEnabled {
-                    Button(role: .destructive) {
-                        Task { await coordinator.logout(clearSavedCredential: true) }
-                    } label: {
-                        Label("退出并清除钥匙串密码", systemImage: "key.slash")
+            Button {
+                showAccountMenuPopover.toggle()
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.subColor)
+                    .frame(width: 26, height: 26)
+                    .background(p.cardColor, in: Circle())
+                    .overlay(Circle().strokeBorder(p.lineColor, lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .help("账号与偏好设置")
+            .popover(isPresented: $showAccountMenuPopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    accountMenuButton("偏好设置…", symbol: "gearshape") {
+                        showAccountMenuPopover = false
+                        openSettings()
+                    }
+                    accountMenuButton("通知中心（\(coordinator.unreadNotificationCount)）", symbol: "bell") {
+                        showAccountMenuPopover = false
+                        coordinator.openModule(.inbox)
+                    }
+                    Divider().overlay(p.lineColor).padding(.vertical, 3)
+                    accountMenuButton("退出登录", symbol: "rectangle.portrait.and.arrow.right", destructive: true) {
+                        showAccountMenuPopover = false
+                        Task { await coordinator.logout(clearSavedCredential: false) }
+                    }
+                    if settings.autoLoginEnabled {
+                        accountMenuButton("退出并清除钥匙串密码", symbol: "key.slash", destructive: true) {
+                            showAccountMenuPopover = false
+                            Task { await coordinator.logout(clearSavedCredential: true) }
+                        }
                     }
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 15))
-                    .foregroundStyle(p.subColor)
+                .padding(8)
+                .frame(width: 210)
+                .background(p.cardColor)
             }
-            .menuStyle(.borderlessButton)
-            .frame(width: 24)
         }
     }
 
-    // MARK: - 顶部多标签栏（对齐 Windows TabStripView：40px 精致高度、悬停高亮与右键关闭）
+    private func accountMenuButton(_ title: String, symbol: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12))
+                    .frame(width: 16)
+                Text(title)
+                    .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
+                Spacer()
+            }
+            .foregroundStyle(destructive ? p.badColor : p.fgColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 顶部多标签栏（支持 ScrollViewReader 自动滚入激活页签）
 
     private var tabStripBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(coordinator.tabs) { tab in
-                    WorkspaceTabPill(
-                        tab: tab,
-                        isActive: tab.key == coordinator.activeTabKey,
-                        canClose: coordinator.tabs.count > 1,
-                        settings: settings,
-                        onSelect: { coordinator.selectTab(key: tab.key) },
-                        onClose: { coordinator.closeTab(key: tab.key) },
-                        onCloseOthers: {
-                            coordinator.tabs = [tab]
-                            coordinator.selectTab(key: tab.key)
-                        }
-                    )
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(coordinator.tabs) { tab in
+                        WorkspaceTabPill(
+                            tab: tab,
+                            isActive: tab.key == coordinator.activeTabKey,
+                            canClose: coordinator.tabs.count > 1,
+                            settings: settings,
+                            onSelect: { coordinator.selectTab(key: tab.key) },
+                            onClose: { coordinator.closeTab(key: tab.key) },
+                            onCloseOthers: {
+                                coordinator.tabs = [tab]
+                                coordinator.selectTab(key: tab.key)
+                            }
+                        )
+                        .id(tab.key)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+            }
+            .onChange(of: coordinator.activeTabKey) { _, newKey in
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo(newKey, anchor: .center)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+            .onChange(of: coordinator.tabs.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo(coordinator.activeTabKey, anchor: .center)
+                }
+            }
         }
         .frame(height: 40)
         .background(p.feedColor)
@@ -370,11 +438,25 @@ public struct MainWorkspaceView: View {
         .background(p.feedColor)
     }
 
-    // MARK: - 全量 13 模块主内容路由
+    // MARK: - 全量 13 模块主内容路由（保持已打开标签页挂载状态，切换标签零白屏重载、保留选中与滚动位置）
+
+    private var detailContent: some View {
+        ZStack {
+            ForEach(coordinator.tabs) { tab in
+                let isActive = tab.key == coordinator.activeTabKey
+                moduleView(for: tab.module)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(isActive ? 1 : 0)
+                    .allowsHitTesting(isActive)
+                    .accessibilityHidden(!isActive)
+                    .zIndex(isActive ? 1 : 0)
+            }
+        }
+    }
 
     @ViewBuilder
-    private var detailContent: some View {
-        switch coordinator.activeModule {
+    private func moduleView(for module: OaModule) -> some View {
+        switch module {
         case .work:
             HomeWorkbenchView(coordinator: coordinator)
         case .inbox:

@@ -171,11 +171,24 @@ public struct SettlementBatchDTO: Identifiable, Equatable, Sendable, Codable {
     public var period: String
     public var state: String // draft | generated | confirmed | paid | cancelled | void
     public var payeeCount: Int
+    public var itemCount: Int
     public var grossAmount: SafeDecimal
     public var supplementAmount: SafeDecimal
     public var deductionAmount: SafeDecimal
     public var netAmount: SafeDecimal?
     public var createdAt: String
+
+    public var isVoidOrCancelled: Bool {
+        let s = state.lowercased()
+        return s == "void" || s == "cancelled" || s == "canceled" || displayState == "已作废"
+    }
+
+    public var countDisplayLabel: String {
+        if payeeCount > 0 {
+            return "收款人数：\(payeeCount.formatted()) 人"
+        }
+        return "计件条数：\(itemCount.formatted()) 项"
+    }
 
     public var pieceworkGross: Decimal {
         PieceworkMoneyMath.pieceworkGross(grossAmount: grossAmount.value, supplementAmount: supplementAmount.value)
@@ -217,6 +230,7 @@ public struct SettlementBatchDTO: Identifiable, Equatable, Sendable, Codable {
         period: String,
         state: String,
         payeeCount: Int,
+        itemCount: Int = 0,
         grossAmount: SafeDecimal,
         supplementAmount: SafeDecimal,
         deductionAmount: SafeDecimal = SafeDecimal(0),
@@ -228,6 +242,7 @@ public struct SettlementBatchDTO: Identifiable, Equatable, Sendable, Codable {
         self.period = period
         self.state = state
         self.payeeCount = payeeCount
+        self.itemCount = itemCount
         self.grossAmount = grossAmount
         self.supplementAmount = supplementAmount
         self.deductionAmount = deductionAmount
@@ -246,9 +261,9 @@ public struct SettlementBatchDTO: Identifiable, Equatable, Sendable, Codable {
         let realStatus = (try? c.decode(String.self, forKey: .status)) ?? ""
         let legacyState = (try? c.decode(String.self, forKey: .state)) ?? ""
         state = !realStatus.isEmpty ? realStatus : (!legacyState.isEmpty ? legacyState : "generated")
-        let pc = (try? c.decode(Int.self, forKey: .payeeCount)) ?? 0
-        let ic = (try? c.decode(Int.self, forKey: .itemCount)) ?? 0
-        payeeCount = pc > 0 ? pc : ic
+        // 严格区分 payee_count（人数）与 item_count（计件条数），绝不把条数错当成人数
+        payeeCount = (try? c.decode(Int.self, forKey: .payeeCount)) ?? 0
+        itemCount = (try? c.decode(Int.self, forKey: .itemCount)) ?? 0
         grossAmount = (try? c.decode(SafeDecimal.self, forKey: .grossAmount)) ?? SafeDecimal(0)
         supplementAmount = (try? c.decode(SafeDecimal.self, forKey: .supplementAmount)) ?? SafeDecimal(0)
         deductionAmount = (try? c.decode(SafeDecimal.self, forKey: .deductionAmount)) ?? SafeDecimal(0)
@@ -447,6 +462,53 @@ public struct SettlementClient: Sendable {
             body: CancelBody(reason: reason)
         )
     }
+
+    public func createSupplement(
+        payeeUserId: Int64,
+        businessMonth: String,
+        orderNo: String,
+        difficultyClass: String = "标准",
+        pageCount: Int = 1,
+        supplementDate: String,
+        notes: String = ""
+    ) async throws -> SupplementRecordDTO? {
+        struct Body: Encodable, Sendable {
+            let payee_user_id: Int64
+            let business_month: String
+            let order_no: String
+            let difficulty_class: String
+            let finalized: Bool
+            let page_count: Int
+            let supplement_date: String
+            let notes: String
+        }
+        let resp: ApiDataEnvelope<SupplementRecordDTO> = try await transport.sendJSON(
+            method: "POST",
+            pathAndQuery: "/v1/asset-workbench/settlement/supplements",
+            pathTemplate: "/v1/asset-workbench/settlement/supplements",
+            body: Body(
+                payee_user_id: payeeUserId,
+                business_month: businessMonth,
+                order_no: orderNo,
+                difficulty_class: difficultyClass,
+                finalized: true,
+                page_count: pageCount,
+                supplement_date: supplementDate,
+                notes: notes
+            )
+        )
+        return resp.data
+    }
+
+    public func deleteSupplement(id: Int64, reason: String) async throws {
+        struct Body: Encodable, Sendable { let reason: String }
+        try await transport.sendNoContent(
+            method: "DELETE",
+            pathAndQuery: "/v1/asset-workbench/settlement/supplements/\(id)",
+            pathTemplate: "/v1/asset-workbench/settlement/supplements/{id}",
+            body: Body(reason: reason)
+        )
+    }
 }
 
 // MARK: - Enterprise IM DTOs, Client & Local Cache (1:1 aligned with ImClient.cs)
@@ -549,6 +611,18 @@ public struct ImConversationDTO: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
+public struct ImPersonDTO: Identifiable, Equatable, Sendable, Codable {
+    public var id: Int64
+    public var name: String
+    public var status: String
+
+    public init(id: Int64 = 0, name: String = "", status: String = "") {
+        self.id = id
+        self.name = name
+        self.status = status
+    }
+}
+
 public struct ImMessageDTO: Identifiable, Equatable, Sendable, Codable {
     public var id: String
     public var seq: Int64
@@ -558,6 +632,8 @@ public struct ImMessageDTO: Identifiable, Equatable, Sendable, Codable {
     public var isSelf: Bool
     public var text: String
     public var attachmentFileName: String?
+    public var chatFileId: Int64
+    public var assetId: Int64
     public var sentAtLabel: String
     public var revoked: Bool
 
@@ -570,6 +646,8 @@ public struct ImMessageDTO: Identifiable, Equatable, Sendable, Codable {
         isSelf: Bool,
         text: String,
         attachmentFileName: String? = nil,
+        chatFileId: Int64 = 0,
+        assetId: Int64 = 0,
         sentAtLabel: String = "刚刚",
         revoked: Bool = false
     ) {
@@ -581,6 +659,8 @@ public struct ImMessageDTO: Identifiable, Equatable, Sendable, Codable {
         self.isSelf = isSelf
         self.text = text
         self.attachmentFileName = attachmentFileName
+        self.chatFileId = chatFileId
+        self.assetId = assetId
         self.sentAtLabel = sentAtLabel
         self.revoked = revoked
     }
@@ -593,7 +673,9 @@ private struct ImWireMessageDTO: Decodable, Sendable {
     let clientMsgId: String
     let body: String
     let createdAt: String
+    let assetId: Int64
     let assetName: String?
+    let chatFileId: Int64
     let revoked: Bool
     let cardTitle: String?
 
@@ -603,7 +685,9 @@ private struct ImWireMessageDTO: Decodable, Sendable {
         case senderName = "sender_name"
         case clientMsgId = "client_msg_id"
         case createdAt = "created_at"
+        case assetId = "asset_id"
         case assetName = "asset_name"
+        case chatFileId = "chat_file_id"
         case cardTitle = "card_title"
     }
 
@@ -615,7 +699,9 @@ private struct ImWireMessageDTO: Decodable, Sendable {
         clientMsgId = (try? c.decode(String.self, forKey: .clientMsgId)) ?? "\(seq)"
         body = (try? c.decode(String.self, forKey: .body)) ?? ""
         createdAt = (try? c.decode(String.self, forKey: .createdAt)) ?? ""
+        assetId = (try? c.decode(Int64.self, forKey: .assetId)) ?? 0
         assetName = try? c.decode(String.self, forKey: .assetName)
+        chatFileId = (try? c.decode(Int64.self, forKey: .chatFileId)) ?? 0
         revoked = (try? c.decode(Bool.self, forKey: .revoked)) ?? false
         cardTitle = try? c.decode(String.self, forKey: .cardTitle)
     }
@@ -630,6 +716,8 @@ private struct ImWireMessageDTO: Decodable, Sendable {
             content = "[业务卡片] \(ct)"
         } else if let an = assetName, !an.isEmpty {
             content = "[文件] \(an)"
+        } else if chatFileId > 0 {
+            content = "[聊天附件]"
         } else {
             content = ""
         }
@@ -641,7 +729,9 @@ private struct ImWireMessageDTO: Decodable, Sendable {
             senderName: senderName,
             isSelf: currentUserId != nil && senderId == currentUserId,
             text: content,
-            attachmentFileName: assetName,
+            attachmentFileName: assetName ?? (chatFileId > 0 ? "附件 #\(chatFileId)" : nil),
+            chatFileId: chatFileId,
+            assetId: assetId,
             sentAtLabel: TaskMapper.formatShortTime(TaskMapper.parseDate(createdAt)),
             revoked: revoked
         )
@@ -765,5 +855,33 @@ public struct ImClient: Sendable {
             body: SendBody(client_msg_id: UUID().uuidString, body: body, reply_to_seq: 0)
         )
         return resp.data?.toDTO(conversationId: String(conversationId), currentUserId: currentUserId)
+    }
+
+    public func searchPeople(query: String) async throws -> [ImPersonDTO] {
+        let path = YongboHTTPTransport.buildQuery("/v1/im/people", parameters: [("q", query)])
+        let resp: ApiDataEnvelope<[ImPersonDTO]> = try await transport.sendJSON(
+            method: "GET", pathAndQuery: path, pathTemplate: "/v1/im/people"
+        )
+        return resp.data ?? []
+    }
+
+    public func openDirect(peerId: Int64) async throws -> ImConversationDTO? {
+        struct Body: Encodable, Sendable { let peer_id: Int64 }
+        let resp: ApiDataEnvelope<ImConversationDTO> = try await transport.sendJSON(
+            method: "POST",
+            pathAndQuery: "/v1/im/direct",
+            pathTemplate: "/v1/im/direct",
+            body: Body(peer_id: peerId)
+        )
+        return resp.data
+    }
+
+    public func downloadChatFile(conversationId: Int64, seq: Int64) async throws -> HTTPBinaryResponse {
+        try await transport.sendBytes(
+            method: "GET",
+            pathAndQuery: "/v1/im/conversations/\(conversationId)/messages/\(seq)/file",
+            pathTemplate: "/v1/im/conversations/{id}/messages/{seq}/file",
+            timeout: 120
+        )
     }
 }

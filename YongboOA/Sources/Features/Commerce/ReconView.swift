@@ -139,15 +139,23 @@ public struct ReconView: View {
 
     private var kpiSummaryStrip: some View {
         let totalPrimary = filteredShops.reduce(Decimal(0)) { $0 + $1.primaryAmount }
-        let totalCost = filteredShops.reduce(Decimal(0)) { $0 + ($1.goodsCost ?? $1.orderVerifiedCost ?? 0) }
+        let totalCost = filteredShops.reduce(Decimal(0)) { acc, shop in
+            if let gc = shop.goodsCost {
+                return acc + (gc < 0 ? -gc : gc)
+            }
+            if let oc = shop.orderVerifiedCost {
+                return acc + (oc < 0 ? -oc : oc)
+            }
+            return acc
+        }
         let totalProfit = filteredShops.reduce(Decimal(0)) { $0 + ($1.netProfit ?? $1.orderVerifiedGross ?? 0) }
         let totalListingSales = filteredListings.reduce(Decimal(0)) { $0 + $1.salesTotal }
 
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 14)], spacing: 14) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 4), spacing: 14) {
             YongboKpiCard(
                 title: "台账实收汇总（父行口径）",
                 value: ApiValueHelpers.formatYuan(totalPrimary),
-                subtitle: "已合并 \(filteredShops.count) 个店铺账期",
+                subtitle: "已合并 \(filteredShops.count.formatted()) 个店铺账期",
                 sfSymbol: "scalemass.fill",
                 tone: .accent,
                 settings: settings
@@ -155,7 +163,7 @@ public struct ReconView: View {
             YongboKpiCard(
                 title: "货品 / 订单参考成本",
                 value: coordinator.canViewCostData ? ApiValueHelpers.formatYuan(totalCost) : "已脱敏",
-                subtitle: coordinator.canViewCostData ? "支持订单核验成本回退补齐" : "无成本查看权限",
+                subtitle: coordinator.canViewCostData ? "支出按正数口径汇总，支持订单成本回退" : "无成本查看权限",
                 sfSymbol: "shippingbox.fill",
                 tone: coordinator.canViewCostData ? .neutral : .gold,
                 settings: settings
@@ -165,13 +173,13 @@ public struct ReconView: View {
                 value: coordinator.canViewCostData ? ApiValueHelpers.formatYuan(totalProfit) : "已脱敏",
                 subtitle: coordinator.canViewCostData ? "台账净利优先，缺失时回退订单毛利" : "无成本查看权限",
                 sfSymbol: "chart.bar.fill",
-                tone: coordinator.canViewCostData ? .good : .gold,
+                tone: coordinator.canViewCostData ? (totalProfit >= 0 ? .good : .bad) : .gold,
                 settings: settings
             )
             YongboKpiCard(
                 title: "店铺链接 P&L 销售额",
                 value: ApiValueHelpers.formatYuan(totalListingSales),
-                subtitle: "共 \(filteredListings.count) 个商品链接",
+                subtitle: "共 \(filteredListings.count.formatted()) 个商品链接",
                 sfSymbol: "link",
                 tone: .accent,
                 settings: settings
@@ -257,9 +265,15 @@ public struct ReconView: View {
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text("实收 \(ApiValueHelpers.formatYuan(shop.primaryAmount))")
-                                    .font(.system(size: settings.scaleUI(14), weight: .bold, design: .rounded))
-                                    .foregroundStyle(p.fgColor)
+                                if shop.primaryAmount == 0, let refSales = shop.orderSalesTotal, refSales > 0 {
+                                    Text("订单参考额 \(ApiValueHelpers.formatYuan(refSales))")
+                                        .font(.system(size: settings.scaleUI(13.5), weight: .bold, design: .rounded))
+                                        .foregroundStyle(p.fgColor)
+                                } else {
+                                    Text("实收 \(ApiValueHelpers.formatYuan(shop.primaryAmount))")
+                                        .font(.system(size: settings.scaleUI(14), weight: .bold, design: .rounded))
+                                        .foregroundStyle(p.fgColor)
+                                }
                                 if coordinator.canViewCostData, let profit = shop.netProfit ?? shop.orderVerifiedGross {
                                     Text("盈亏 \(ApiValueHelpers.formatYuan(profit))")
                                         .font(.system(size: settings.scaleUI(12), weight: .semibold, design: .rounded))

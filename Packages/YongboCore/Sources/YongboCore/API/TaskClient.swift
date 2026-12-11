@@ -581,6 +581,84 @@ public struct TaskClient: Sendable {
         return resp.data
     }
 
+    /// 审核定稿通过（1:1 对齐 Windows TaskClient.ApproveTaskAuditAsync）
+    public func approveTaskAudit(
+        taskId: Int64,
+        expectedWorkflowRevision: Int64,
+        bundle: ResourceBundleDTO?
+    ) async throws -> ResourceBundleDTO? {
+        struct GroupInput: Encodable, Sendable {
+            let group_id: Int64
+            let lock_version: Int64
+            let mode: String
+            let source_task_asset_id: Int64?
+            let final_task_asset_ids: [Int64]
+        }
+        struct ApproveBody: Encodable, Sendable {
+            let decision: String
+            let expected_workflow_revision: Int64
+            let idempotency_key: String
+            let groups: [GroupInput]
+        }
+        let groupInputs: [GroupInput] = (bundle?.groups ?? []).map { g in
+            let rev = g.workingRevision ?? g.finalizedRevision ?? g.revisions?.sorted(by: { $0.revisionNo > $1.revisionNo }).first
+            let finals = (rev?.items ?? []).map(\.taskAssetId).filter { $0 > 0 }
+            let srcId = rev?.sourceTaskAssetId ?? rev?.sourceFile?.taskAssetId
+            return GroupInput(
+                group_id: g.id,
+                lock_version: g.lockVersion,
+                mode: rev?.mode ?? "single",
+                source_task_asset_id: srcId,
+                final_task_asset_ids: finals
+            )
+        }
+        let body = ApproveBody(
+            decision: "approve",
+            expected_workflow_revision: expectedWorkflowRevision,
+            idempotency_key: "audit-approve-\(taskId)-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))",
+            groups: groupInputs
+        )
+        let resp: ApiDataEnvelope<ResourceBundleDTO> = try await transport.sendJSON(
+            method: "POST",
+            pathAndQuery: "/v1/tasks/\(taskId)/audit/decision",
+            pathTemplate: "/v1/tasks/{id}/audit/decision",
+            body: body
+        )
+        return resp.data
+    }
+
+    public func createTask(
+        skuCode: String,
+        productName: String,
+        taskType: String = "new_design",
+        demandText: String,
+        specText: String? = nil,
+        material: String? = nil
+    ) async throws -> TaskListItemDTO? {
+        struct CreateBody: Encodable, Sendable {
+            let sku_code: String
+            let product_name_snapshot: String
+            let task_type: String
+            let demand_text: String
+            let spec_text: String?
+            let material: String?
+        }
+        let resp: ApiDataEnvelope<TaskListItemDTO> = try await transport.sendJSON(
+            method: "POST",
+            pathAndQuery: "/v1/tasks",
+            pathTemplate: "/v1/tasks",
+            body: CreateBody(
+                sku_code: skuCode,
+                product_name_snapshot: productName,
+                task_type: taskType,
+                demand_text: demandText,
+                spec_text: specText?.isEmpty == true ? nil : specText,
+                material: material?.isEmpty == true ? nil : material
+            )
+        )
+        return resp.data
+    }
+
     public func getTaskAssetPreview(taskAssetId: Int64, rendition: String = "preview") async throws -> AssetDownloadInfoDTO? {
         let path = YongboHTTPTransport.buildQuery("/v1/task-assets/\(taskAssetId)/preview", parameters: [
             ("rendition", rendition)
@@ -844,21 +922,43 @@ public enum TaskMapper {
 
     public static func parseDate(_ raw: String?) -> Date? {
         guard let raw = nonEmpty(raw) else { return nil }
+        // 截断超过 3 位的小数秒（Go/PostgreSQL 常返回 9 位纳秒如 .144319532Z，ISO8601DateFormatter 可能解析失败）
+        let sanitized: String = {
+            var s = raw.replacingOccurrences(of: " ", with: "T")
+            if let dotIdx = s.firstIndex(of: ".") {
+                let afterDot = s.index(after: dotIdx)
+                var endFrac = afterDot
+                while endFrac < s.endIndex && s[endFrac].isNumber {
+                    endFrac = s.index(after: endFrac)
+                }
+                let frac = String(s[afterDot..<endFrac])
+                let trimmedFrac = frac.count > 3 ? String(frac.prefix(3)) : frac
+                s = String(s[..<afterDot]) + trimmedFrac + String(s[endFrac...])
+            }
+            return s
+        }()
+
         let isoFrac = ISO8601DateFormatter()
         isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = isoFrac.date(from: raw) { return d }
+        if let d = isoFrac.date(from: sanitized) { return d }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: raw) { return d }
+        if let d = iso.date(from: sanitized) { return d }
 
-        // 兼容无时区后缀的 UTC/本地时间（如 2026-12-10T10:20:30 或 2026-12-10 10:20:30）
-        let normalized = raw.replacingOccurrences(of: " ", with: "T")
-        if !normalized.hasSuffix("Z"), !normalized.contains("+") {
-            if let d = isoFrac.date(from: normalized + "Z") ?? iso.date(from: normalized + "Z") {
+        if !sanitized.hasSuffix("Z"), !sanitized.contains("+") {
+            if let d = isoFrac.date(from: sanitized + "Z") ?? iso.date(from: sanitized + "Z") {
                 return d
             }
         }
         return nil
+    }
+
+    public static func formatLocalDateTime(_ raw: String?) -> String {
+        guard let raw = nonEmpty(raw) else { return "—" }
+        if let d = parseDate(raw) {
+            return DateFormatting.yyyyMMddHHmm(d, timeZone: .current)
+        }
+        return raw.count > 16 ? String(raw.prefix(16)) : raw
     }
 
     public static func formatShortTime(_ date: Date?) -> String {

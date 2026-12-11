@@ -77,7 +77,7 @@ public struct DashboardView: View {
             )
             YongboKpiCard(
                 title: "累计订单量",
-                value: "\(totalOrders) 单",
+                value: "\(totalOrders.formatted()) 单",
                 subtitle: "客单价 \(ApiValueHelpers.formatYuan(Decimal(avgOrder)))",
                 sfSymbol: "bag.fill",
                 tone: .good,
@@ -126,11 +126,12 @@ public struct DashboardView: View {
                     ForEach(trendPoints) { pt in
                         AreaMark(
                             x: .value("日期", pt.day),
-                            y: .value("销售额", pt.sales)
+                            y: .value("金额", pt.sales),
+                            series: .value("指标", "销售额")
                         )
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [p.accentColor.opacity(0.28), p.accentColor.opacity(0.02)],
+                                colors: [p.accentColor.opacity(0.24), p.accentColor.opacity(0.02)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -139,7 +140,8 @@ public struct DashboardView: View {
 
                         LineMark(
                             x: .value("日期", pt.day),
-                            y: .value("销售额", pt.sales)
+                            y: .value("金额", pt.sales),
+                            series: .value("指标", "销售额")
                         )
                         .foregroundStyle(p.accentColor)
                         .lineStyle(StrokeStyle(lineWidth: 2.4))
@@ -148,10 +150,11 @@ public struct DashboardView: View {
                         if coordinator.canViewCostData {
                             LineMark(
                                 x: .value("日期", pt.day),
-                                y: .value("核验毛利", pt.gross)
+                                y: .value("金额", pt.gross),
+                                series: .value("指标", "核验毛利")
                             )
                             .foregroundStyle(p.goodColor)
-                            .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                            .lineStyle(StrokeStyle(lineWidth: 2.0, dash: [5, 4]))
                             .interpolationMethod(.catmullRom)
                         }
                     }
@@ -159,7 +162,7 @@ public struct DashboardView: View {
                 .chartYAxis {
                     AxisMarks(position: .leading)
                 }
-                .frame(height: 240)
+                .frame(height: 250)
             }
         }
         .padding(18)
@@ -177,20 +180,30 @@ public struct DashboardView: View {
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5)))
                     .foregroundStyle(p.mutedColor)
             } else {
-                Chart(rankings) { row in
+                Chart(rankings.prefix(12)) { row in
                     BarMark(
                         x: .value("销售额", NSDecimalNumber(decimal: row.payableAmount.value).doubleValue),
-                        y: .value("店铺", row.name)
+                        y: .value("店铺", row.name),
+                        height: .fixed(20)
                     )
                     .foregroundStyle(p.accentColor.gradient)
-                    .cornerRadius(6)
-                    .annotation(position: .trailing) {
+                    .cornerRadius(5)
+                    .annotation(position: .trailing, spacing: 6) {
                         Text(ApiValueHelpers.formatYuan(row.payableAmount.value))
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.subColor)
                     }
                 }
-                .frame(height: CGFloat(max(140, rankings.count * 44)))
+                .chartYAxis {
+                    AxisMarks { _ in
+                        AxisValueLabel()
+                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
+                    }
+                }
+                .chartPlotStyle { plot in
+                    plot.padding(.trailing, 86)
+                }
+                .frame(height: CGFloat(max(180, min(rankings.count, 12) * 38)))
             }
         }
         .padding(18)

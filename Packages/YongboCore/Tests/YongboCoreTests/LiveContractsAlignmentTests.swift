@@ -328,4 +328,95 @@ struct LiveContractsAlignmentTests {
         let cases = try await facade.people.listOnboardingApplications()
         #expect(cases.count == 1 && cases[0].candidateName == "许知微" && cases[0].state == "审批中")
     }
+
+    @Test("P0 回归测试：verified_gross=null 口径、people/roster、SCM 标签与仓名、通知映射、结算条数与纳秒时间")
+    func testP0AuditRegressionContracts() async throws {
+        // 1. verified_gross: null 不得被当成缺失而回退成 revenue - 0 虚增毛利
+        let summaryJSON = """
+        [
+          { "day": "2026-12-10", "shop_id": 101, "payable_amount": "1000.00", "cost_verified_total": "0.00", "verified_gross": null },
+          { "day": "2026-12-10", "shop_id": 102, "payable_amount": "500.00", "cost_verified_total": "200.00", "verified_gross": "300.00" }
+        ]
+        """
+        let summaryRows = try JSONDecoder().decode([OaOrderSummaryRowDTO].self, from: Data(summaryJSON.utf8))
+        #expect(summaryRows[0].hasVerifiedGross == true)
+        #expect(summaryRows[0].effectiveGross == Decimal(0))
+        #expect(summaryRows[1].effectiveGross == Decimal(300))
+
+        // 2. SCM 真实标签映射（REORDER_SOON / PACKAGING_MATERIAL）
+        let reorderJSON = """
+        { "action_tag": "REORDER_SOON", "sku_id": "SKU-1", "sku_name": "常规款" }
+        """
+        let packJSON = """
+        { "action_tag": "PACKAGING_MATERIAL", "sku_id": "SKU-2", "sku_name": "牛皮纸箱" }
+        """
+        let reorderRow = try JSONDecoder().decode(ScmSku360RowDTO.self, from: Data(reorderJSON.utf8))
+        let packRow = try JSONDecoder().decode(ScmSku360RowDTO.self, from: Data(packJSON.utf8))
+        #expect(reorderRow.actionTagLabel == "即将断货")
+        #expect(reorderRow.actionTagToneKey == "gold")
+        #expect(packRow.actionTagLabel == "包材耗材")
+        #expect(packRow.actionTagToneKey == "neutral")
+
+        // 3. 结算批次 item_count 不得污染 payeeCount
+        let batchJSON = """
+        { "id": 1, "batch_no": "SET-01", "business_month": "2026-12", "status": "generated", "item_count": 19063, "gross_amount": "1000" }
+        """
+        let batch = try JSONDecoder().decode(SettlementBatchDTO.self, from: Data(batchJSON.utf8))
+        #expect(batch.payeeCount == 0)
+        #expect(batch.itemCount == 19063)
+        #expect(batch.countDisplayLabel.contains("计件条数"))
+
+        // 4. 通知中心 asset_workbench_submission_created 中文标题与摘要
+        let wbEventJSON = """
+        {
+          "id": 99,
+          "notification_type": "asset_workbench_submission_created",
+          "created_at": "2026-12-10T08:00:00Z",
+          "payload": {
+            "owner_name": "林禾",
+            "submission_no": "SUB-202612-09",
+            "directory_name": "定制一区",
+            "file_count": 4
+          }
+        }
+        """
+        let wbEvent = try JSONDecoder().decode(WorkbenchNotificationDTO.self, from: Data(wbEventJSON.utf8))
+        let mappedNotice = NotificationMapper.mapWorkbench(wbEvent)
+        #expect(mappedNotice.title == "提交了定制交稿")
+        #expect(mappedNotice.subtitle.contains("林禾"))
+        #expect(mappedNotice.subtitle.contains("SUB-202612-09"))
+        #expect(mappedNotice.subtitle.contains("共 4 项"))
+
+        // 5. 9 位纳秒 ISO 时间格式化
+        let parsedNano = TaskMapper.parseDate("2026-12-08T10:21:41.144319532Z")
+        #expect(parsedNano != nil)
+        let formattedNano = TaskMapper.formatLocalDateTime("2026-12-08T10:21:41.144319532Z")
+        #expect(!formattedNano.contains("T"))
+        #expect(!formattedNano.contains("Z"))
+
+        // 6. PeopleClient.listPeople 走 /oa-api/people/roster + ScmClient.getSkuInspectorDetails 读 wms_co_name
+        let facade = Self.makeMockFacade { req in
+            let path = req.url?.path ?? ""
+            let body: String
+            if path == "/oa-api/people/roster" {
+                body = """
+                { "data": { "items": [{ "id": 7, "username": "linhe", "display_name": "林禾", "department": "设计部" }] } }
+                """
+            } else if path == "/oa-api/scm/warehouses" {
+                body = """
+                { "data": { "rows": [{ "sku_id": "-CJB-98%-", "wms_co_name": "义乌总仓", "order_able": 120, "order_lock": 8 }] } }
+                """
+            } else {
+                body = "{ \"data\": { \"rows\": [] } }"
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            return (Data(body.utf8), resp)
+        }
+
+        let people = try await facade.people.listPeople()
+        #expect(people.count == 1 && people[0].displayName == "林禾")
+
+        let detail = await facade.scm.getSkuInspectorDetails(sku: "-CJB-98%-")
+        #expect(detail.warehouses.count == 1 && detail.warehouses[0].primary == "义乌总仓" && detail.warehouses[0].metricLeft.contains("120"))
+    }
 }

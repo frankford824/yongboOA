@@ -28,6 +28,8 @@ public struct PersonnelView: View {
     @State private var onboardings: [OnboardingApplicationDTO] = []
     @State private var selectedPersonId: Int64?
     @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var isDecidingOnboarding = false
 
     private var settings: AppSettings { coordinator.settings }
     private var p: ThemePalette { settings.currentPalette }
@@ -125,50 +127,84 @@ public struct PersonnelView: View {
 
             Divider().overlay(p.lineColor)
 
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(filteredPeople) { person in
-                        let selected = selectedPerson?.id == person.id
-                        Button {
-                            selectedPersonId = person.id
-                        } label: {
-                            HStack(spacing: 10) {
-                                ZStack {
-                                    Circle()
-                                        .fill(selected ? p.accentColor : p.accentSoftColor)
-                                        .frame(width: 34, height: 34)
-                                    Text(String(person.displayName.prefix(1)))
-                                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13), weight: .bold))
-                                        .foregroundStyle(selected ? p.accentFgColor : p.accentColor)
-                                }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(person.displayName)
-                                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13), weight: .semibold))
-                                            .foregroundStyle(p.fgColor)
-                                        if !person.grade.isEmpty {
-                                            YongboStatusPill(person.grade, tone: .gold, settings: settings)
-                                        }
-                                    }
-                                    Text("\(person.department) · \(person.jobTitle) · #\(person.employeeNo)")
-                                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
-                                        .foregroundStyle(p.mutedColor)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                            }
-                            .padding(10)
-                            .background(selected ? p.accentSoftColor : p.cardColor, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(selected ? p.accentColor : p.lineColor, lineWidth: selected ? 1.2 : 0.75)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+            if isLoading && people.isEmpty {
+                VStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在拉取组织花名册…")
+                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
+                        .foregroundStyle(p.mutedColor)
                 }
-                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let loadError, people.isEmpty {
+                VStack(spacing: 12) {
+                    YongboEmptyStateCard(
+                        symbol: "exclamationmark.triangle",
+                        title: "花名册加载失败",
+                        detail: loadError,
+                        settings: settings
+                    )
+                    Button("重新加载") {
+                        Task { await loadPeopleAndOnboarding() }
+                    }
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                }
+                .padding(14)
+                Spacer()
+            } else if filteredPeople.isEmpty {
+                YongboEmptyStateCard(
+                    symbol: "person.3",
+                    title: "当前视图暂无匹配成员",
+                    detail: "可切换上方视角或清空搜索关键字。",
+                    settings: settings
+                )
+                .padding(14)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(filteredPeople) { person in
+                            let selected = selectedPerson?.id == person.id
+                            Button {
+                                selectedPersonId = person.id
+                            } label: {
+                                HStack(spacing: 10) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(selected ? p.accentColor : p.accentSoftColor)
+                                            .frame(width: 34, height: 34)
+                                        Text(String(person.displayName.prefix(1)))
+                                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13), weight: .bold))
+                                            .foregroundStyle(selected ? Color.white : p.accentColor)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(person.displayName)
+                                                .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13), weight: .semibold))
+                                                .foregroundStyle(p.fgColor)
+                                            if !person.grade.isEmpty {
+                                                YongboStatusPill(person.grade, tone: .gold, settings: settings)
+                                            }
+                                        }
+                                        Text("\(person.department.isEmpty ? "未分配部门" : person.department)\(person.jobTitle.isEmpty ? "" : " · \(person.jobTitle)")\(person.employeeNo.isEmpty ? "" : " · #\(person.employeeNo)")")
+                                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
+                                            .foregroundStyle(p.mutedColor)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(selected ? p.accentSoftColor : p.cardColor, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(selected ? p.accentColor : p.lineColor, lineWidth: selected ? 1.2 : 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(10)
+                }
             }
         }
         .background(p.feedColor.opacity(0.45))
@@ -269,14 +305,12 @@ public struct PersonnelView: View {
                             .foregroundStyle(p.mutedColor)
                     }
                     Spacer()
-                    if app.state == "待审批" {
-                        Button("通过并开通预设") {
-                            if let idx = onboardings.firstIndex(where: { $0.id == app.id }) {
-                                onboardings[idx].state = "已通过"
-                            }
-                            coordinator.showToast("已通过「\(app.candidateName)」入职审批并应用预设", symbol: "checkmark.seal.fill")
+                    if app.state == "待审批" || app.state == "审批中" {
+                        Button(isDecidingOnboarding ? "提交中…" : "通过入职审批") {
+                            Task { await approveOnboardingCase(app) }
                         }
                         .buttonStyle(YongboButtonStyle(.primary, settings: settings))
+                        .disabled(isDecidingOnboarding)
                     }
                 }
                 .padding(14)
@@ -316,11 +350,43 @@ public struct PersonnelView: View {
         }
 
         isLoading = true
+        loadError = nil
         defer { isLoading = false }
-        async let pList = try? coordinator.facade.people.listPeople()
-        async let obList = try? coordinator.facade.people.listOnboardingApplications()
-        people = (await pList) ?? []
-        onboardings = (await obList) ?? []
-        selectedPersonId = people.first?.id
+
+        do {
+            async let pTask = coordinator.facade.people.listPeople(page: 1, pageSize: 200)
+            async let obTask: [OnboardingApplicationDTO]? = try? coordinator.facade.people.listOnboardingApplications()
+            let (loadedPeople, loadedOnboardings) = try await (pTask, obTask)
+            people = loadedPeople
+            onboardings = loadedOnboardings ?? []
+            if selectedPersonId == nil || !people.contains(where: { $0.id == selectedPersonId }) {
+                selectedPersonId = people.first?.id
+            }
+        } catch {
+            loadError = error.localizedDescription
+            coordinator.showToast("花名册加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
+        }
+    }
+
+    private func approveOnboardingCase(_ app: OnboardingApplicationDTO) async {
+        if coordinator.isDemoMode {
+            if let idx = onboardings.firstIndex(where: { $0.id == app.id }) {
+                onboardings[idx].state = "待报到"
+            }
+            coordinator.showToast("已通过「\(app.candidateName)」入职审批（演示）", symbol: "checkmark.seal.fill")
+            return
+        }
+        isDecidingOnboarding = true
+        defer { isDecidingOnboarding = false }
+        do {
+            if let updated = try await coordinator.facade.people.decideOnboardingCase(
+                id: app.id, action: "approve", comment: "同意入职", version: app.version
+            ), let idx = onboardings.firstIndex(where: { $0.id == app.id }) {
+                onboardings[idx] = updated
+            }
+            coordinator.showToast("已通过「\(app.candidateName)」入职审批", symbol: "checkmark.seal.fill")
+        } catch {
+            coordinator.showToast("入职审批提交失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
+        }
     }
 }

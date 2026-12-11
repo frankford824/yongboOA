@@ -168,41 +168,41 @@ public struct ApproveSplitView: View {
 
     private var leftListPane: some View {
         VStack(spacing: 0) {
-            // 5 队列切换胶囊（与 Windows ApproveSplitView 完全一致）
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(QueueTab.allCases) { tab in
-                        let active = queue == tab
-                        let cnt = count(for: tab)
-                        Button {
-                            queue = tab
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(tab.title)
-                                if cnt > 0 {
-                                    Text("\(cnt)")
-                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(active ? p.accentColor.opacity(0.18) : p.lineColor.opacity(0.6), in: Capsule())
-                                }
+            // 5 队列切换胶囊（2 行紧凑等宽网格，彻底杜绝右侧截断）
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                ForEach(QueueTab.allCases) { tab in
+                    let active = queue == tab
+                    let cnt = count(for: tab)
+                    Button {
+                        queue = tab
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(tab.title)
+                                .lineLimit(1)
+                            if cnt > 0 {
+                                Text("\(cnt)")
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 1)
+                                    .background(active ? p.accentColor.opacity(0.18) : p.lineColor.opacity(0.6), in: Capsule())
                             }
-                            .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5), weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? p.accentColor : p.subColor)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(active ? p.accentSoftColor : p.cardColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(active ? p.accentColor : p.lineColor, lineWidth: active ? 1.1 : 0.75)
-                            )
                         }
-                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5), weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? p.accentColor : p.subColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 6)
+                        .background(active ? p.accentSoftColor : p.cardColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(active ? p.accentColor : p.lineColor, lineWidth: active ? 1.1 : 0.75)
+                        )
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 10)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -527,7 +527,7 @@ public struct ApproveSplitView: View {
                                                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12.5), weight: .semibold))
                                                     .foregroundStyle(p.fgColor)
                                                 Spacer()
-                                                Text(entry.effectiveTime)
+                                                Text(TaskMapper.formatLocalDateTime(entry.effectiveTime))
                                                     .font(.system(size: settings.scaleUI(11), design: .monospaced))
                                                     .foregroundStyle(p.mutedColor)
                                             }
@@ -812,9 +812,11 @@ private struct ApprovalComposeSheet: View {
 
                 TextEditor(text: $rawPasteOrOCR)
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
+                    .scrollContentBackground(.hidden)
                     .frame(height: 68)
                     .padding(6)
                     .background(p.feedColor, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.lineColor, lineWidth: 0.75))
             }
 
             Form {
@@ -825,8 +827,10 @@ private struct ApprovalComposeSheet: View {
                         }
                     }
                 }
-                TextField("申请事由", text: $reason)
-                TextField("金额（元）", text: $amountText)
+                TextField("申请事由", text: $reason, prompt: Text("请输入报销或付款事由"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("金额（元）", text: $amountText, prompt: Text("例如 486.00"))
+                    .textFieldStyle(.roundedBorder)
                 Picker("付款渠道", selection: $channel) {
                     Text("对私银行卡").tag("person")
                     Text("对公银行转账").tag("bank")
@@ -839,9 +843,12 @@ private struct ApprovalComposeSheet: View {
                     Text("外包设计费").tag("外包设计费")
                     Text("办公与软件").tag("办公与软件")
                 }
-                TextField("收款户名", text: $payeeName)
-                TextField("收款账号 / 卡号", text: $payeeAccount)
-                TextField("开户银行", text: $bankName)
+                TextField("收款户名", text: $payeeName, prompt: Text("收款人姓名或公司全称"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("收款账号 / 卡号", text: $payeeAccount, prompt: Text("银行卡号 / 对公账号 / 支付宝"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("开户银行", text: $bankName, prompt: Text("例如 招商银行杭州支行"))
+                    .textFieldStyle(.roundedBorder)
             }
             .formStyle(.grouped)
 

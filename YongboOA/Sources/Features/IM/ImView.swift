@@ -117,7 +117,7 @@ public struct ImView: View {
                                         if conv.unreadCount > 0 {
                                             Text("\(conv.unreadCount)")
                                                 .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(p.accentFgColor)
+                                                .foregroundStyle(Color.white)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 1)
                                                 .background(p.accentColor, in: Capsule())
@@ -150,7 +150,7 @@ public struct ImView: View {
                                 YongboStatusPill("\(conv.memberCount) 人群聊", tone: .neutral, settings: settings)
                             }
                         }
-                        Text("消息已启用本地持久化缓存（ImLocalCache）")
+                        Text("消息已自动同步并本地加密存档")
                             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11)))
                             .foregroundStyle(p.mutedColor)
                     }
@@ -247,25 +247,22 @@ public struct ImView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(msg.text)
                         .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13)))
-                        .foregroundStyle(msg.isSelf ? p.accentFgColor : p.fgColor)
+                        .foregroundStyle(msg.isSelf ? Color.white : p.fgColor)
                         .textSelection(.enabled)
 
                     if let file = msg.attachmentFileName {
                         Button {
-                            previewRequest = NativeMediaPreviewRequest(
-                                title: file,
-                                fileName: file,
-                                previewURL: URL(string: "https://example.invalid/demo"),
-                                fileSize: 3_420_000,
-                                deliveryChannel: "云端",
-                                cacheKey: "im-\(msg.id)-\(file)"
-                            )
+                            openAttachment(msg: msg, fileName: file)
                         } label: {
                             Label(file, systemImage: "paperclip")
                                 .font(.caption)
+                                .foregroundStyle(msg.isSelf ? Color.white : p.fgColor)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6))
+                                .background(
+                                    msg.isSelf ? Color.white.opacity(0.18) : p.feedColor,
+                                    in: RoundedRectangle(cornerRadius: 6)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
@@ -429,6 +426,53 @@ public struct ImView: View {
     private func clearUnread(for convId: String) {
         if let idx = conversations.firstIndex(where: { $0.id == convId }) {
             conversations[idx].unreadCount = 0
+        }
+    }
+
+    private func openAttachment(msg: ImMessageDTO, fileName: String) {
+        if coordinator.isDemoMode {
+            previewRequest = NativeMediaPreviewRequest(
+                title: fileName, fileName: fileName, previewURL: nil, fileSize: 0,
+                deliveryChannel: "演示模式", cacheKey: "demo-im-\(msg.id)"
+            )
+            return
+        }
+        guard let conv = activeConversation, conv.backendId > 0 else { return }
+        Task {
+            do {
+                if msg.chatFileId > 0 {
+                    let bin = try await coordinator.facade.im.downloadChatFile(conversationId: conv.backendId, seq: msg.seq)
+                    let saved = try await LocalMediaCache.shared.putPreviewFile(key: "im-file-\(conv.backendId)-\(msg.seq)", fileName: bin.fileName ?? fileName, data: bin.data)
+                    previewRequest = NativeMediaPreviewRequest(
+                        title: bin.fileName ?? fileName,
+                        fileName: bin.fileName ?? fileName,
+                        previewURL: saved,
+                        downloadURL: saved,
+                        fileSize: Int64(bin.data.count),
+                        deliveryChannel: "企业消息附件",
+                        cacheKey: "im-file-\(conv.backendId)-\(msg.seq)"
+                    )
+                } else if msg.assetId > 0 {
+                    let info = try? await coordinator.facade.tasksAndAssets.getSystemAssetPreview(assetId: msg.assetId)
+                    let base = await coordinator.facade.transport.baseURL
+                    let url = info?.previewUrl.flatMap { s in
+                        (s.hasPrefix("http") ? URL(string: s) : URL(string: s, relativeTo: base)?.absoluteURL)
+                    }
+                    previewRequest = NativeMediaPreviewRequest(
+                        title: fileName,
+                        fileName: fileName,
+                        previewURL: url,
+                        downloadURL: url,
+                        fileSize: info?.fileSize ?? 0,
+                        deliveryChannel: "企业消息素材",
+                        cacheKey: "im-asset-\(msg.assetId)"
+                    )
+                } else {
+                    coordinator.showToast("该消息附件未提供下载地址", symbol: "info.circle")
+                }
+            } catch {
+                coordinator.showToast("附件加载失败：\(error.localizedDescription)", symbol: "exclamationmark.triangle.fill")
+            }
         }
     }
 

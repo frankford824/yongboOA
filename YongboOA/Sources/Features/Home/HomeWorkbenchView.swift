@@ -84,10 +84,7 @@ public struct HomeWorkbenchView: View {
                     // 1. Hero 问候与区间切换
                     heroSection(isNarrow: isNarrow)
 
-                    // 2. 我的工作台应用（单张卡片 4 列/2 列等宽网格）
-                    appLauncherCard(isNarrow: isNarrow)
-
-                    // 3. 核心经营指标条（4 列等宽 + 首卡金色顶边）
+                    // 2. 核心经营指标条（4 列等宽 + 首卡金色顶边，置顶直出首屏）
                     if canSales {
                         let visibleMetrics = coordinator.canViewCostData
                             ? coordinator.dashboardMetrics
@@ -96,6 +93,9 @@ public struct HomeWorkbenchView: View {
                             YongboMetricsRow(metrics: visibleMetrics, settings: settings)
                         }
                     }
+
+                    // 3. 高优待办与排行双栏（等你审批 / 待审任务 | 需要看一眼 / 店铺排行）
+                    twoColumnContentSection(isNarrow: isNarrow, totalWidth: max(geo.size.width - 60, 400))
 
                     // 4. 供应链实时态势 · 全链路直达
                     if canScm {
@@ -107,8 +107,8 @@ public struct HomeWorkbenchView: View {
                         deliverySettleCard
                     }
 
-                    // 6. 下方非对称双栏（1.1 : 0.9）
-                    twoColumnContentSection(isNarrow: isNarrow, totalWidth: max(geo.size.width - 60, 400))
+                    // 6. 我的工作台应用（收置底部，避免与左侧导航重复挤占首屏）
+                    appLauncherCard(isNarrow: isNarrow)
                 }
                 .padding(.horizontal, 30)
                 .padding(.top, 24)

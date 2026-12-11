@@ -24,10 +24,12 @@ public struct SettlementWorkbenchView: View {
     @State private var supplements: [SupplementRecordDTO] = []
     @State private var supplementSearch: String = ""
     @State private var supplementStatusFilter: String = "全部"
-    @State private var qualityPasteText: String = "周墨\tRW-1203-0071\t出血线错误\t-25.00\n林禾\tRW-1203-0068\t文字错别字\t-15.00"
+    @State private var qualityPasteText: String = ""
     @State private var showSelfSupplementSheet = false
     @State private var diagnosticReport: MissingProfileDiagnosticReport?
     @State private var previewRequest: NativeMediaPreviewRequest?
+    @State private var isLoading = false
+    @State private var loadError: String?
 
     private var settings: AppSettings { coordinator.settings }
     private var p: ThemePalette { settings.currentPalette }
@@ -122,15 +124,16 @@ public struct SettlementWorkbenchView: View {
     }
 
     private var kpiStrip: some View {
-        let totalPieceworkGross = batches.reduce(Decimal(0)) { $0 + $1.pieceworkGross }
-        let totalSupplement = batches.reduce(Decimal(0)) { $0 + PieceworkMoneyMath.roundToCent($1.supplementAmount.value) }
-        let totalNet = batches.reduce(Decimal(0)) { $0 + $1.netPayable }
+        let activeBatches = batches.filter { !$0.isVoidOrCancelled }
+        let totalPieceworkGross = activeBatches.reduce(Decimal(0)) { $0 + $1.pieceworkGross }
+        let totalSupplement = activeBatches.reduce(Decimal(0)) { $0 + PieceworkMoneyMath.roundToCent($1.supplementAmount.value) }
+        let totalNet = activeBatches.reduce(Decimal(0)) { $0 + $1.netPayable }
 
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 14)], spacing: 14) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 14) {
             YongboKpiCard(
                 title: "计件毛额（Gross + Supplement）",
                 value: settlementVisible ? ApiValueHelpers.formatYuan(totalPieceworkGross) : "已脱敏",
-                subtitle: "按分四舍五入精确合计",
+                subtitle: "有效批次按分四舍五入合计（已剔除作废）",
                 sfSymbol: "yensign.circle.fill",
                 tone: .accent,
                 settings: settings
@@ -138,7 +141,7 @@ public struct SettlementWorkbenchView: View {
             YongboKpiCard(
                 title: "补录金额合计",
                 value: settlementVisible ? ApiValueHelpers.formatYuan(totalSupplement) : "已脱敏",
-                subtitle: "共 \(supplements.count) 条补录记录",
+                subtitle: "共 \(supplements.count.formatted()) 条补录记录",
                 sfSymbol: "plus.square.on.square",
                 tone: .gold,
                 settings: settings
@@ -146,7 +149,7 @@ public struct SettlementWorkbenchView: View {
             YongboKpiCard(
                 title: "扣除质检后净应付",
                 value: settlementVisible ? ApiValueHelpers.formatYuan(totalNet) : "已脱敏",
-                subtitle: "共 \(batches.count) 个结算批次",
+                subtitle: "有效 \(activeBatches.count) / 共 \(batches.count) 个批次",
                 sfSymbol: "checkmark.seal.fill",
                 tone: .good,
                 settings: settings
@@ -161,14 +164,15 @@ public struct SettlementWorkbenchView: View {
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(14), weight: .semibold))
                     .foregroundStyle(p.fgColor)
                 Spacer()
-                if canManageSettlement {
-                    Button {
-                        triggerBatchRecalc()
-                    } label: {
-                        Label("批量多收款人重算", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                Button {
+                    Task { await loadSettlementData() }
+                } label: {
+                    Label(isLoading ? "同步中…" : "刷新批次", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                .disabled(isLoading)
 
+                if canManageSettlement {
                     Button {
                         simulateOrRunBatchGenerate()
                     } label: {
@@ -176,6 +180,22 @@ public struct SettlementWorkbenchView: View {
                     }
                     .buttonStyle(YongboButtonStyle(.primary, settings: settings))
                 }
+            }
+
+            if let loadError, batches.isEmpty {
+                YongboEmptyStateCard(
+                    symbol: "exclamationmark.triangle.fill",
+                    title: "结算批次加载失败",
+                    detail: loadError,
+                    settings: settings
+                )
+            } else if batches.isEmpty && !isLoading {
+                YongboEmptyStateCard(
+                    symbol: "yensign.square",
+                    title: "暂无结算批次",
+                    detail: "可点击右上角「校验并生成新批次」按当月计件汇总生成新批次。",
+                    settings: settings
+                )
             }
 
             ForEach(batches) { batch in
@@ -186,10 +206,14 @@ public struct SettlementWorkbenchView: View {
                                 Text(batch.batchNo)
                                     .font(.system(size: settings.scaleUI(14.5), weight: .bold, design: .monospaced))
                                     .foregroundStyle(p.fgColor)
-                                YongboStatusPill(batch.displayState, tone: batch.state == "confirmed" || batch.state == "paid" ? .good : .gold, settings: settings)
+                                YongboStatusPill(
+                                    batch.displayState,
+                                    tone: batch.isVoidOrCancelled ? .bad : (batch.state == "confirmed" || batch.state == "paid" ? .good : .gold),
+                                    settings: settings
+                                )
                                 YongboStatusPill("账期 \(batch.period)", tone: .neutral, settings: settings)
                             }
-                            Text("收款人数：\(batch.payeeCount) 人 · 创建于 \(batch.createdAt)")
+                            Text("\(batch.countDisplayLabel) · 创建于 \(TaskMapper.formatLocalDateTime(batch.createdAt))")
                                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
                                 .foregroundStyle(p.mutedColor)
                         }
@@ -197,7 +221,7 @@ public struct SettlementWorkbenchView: View {
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(settlementVisible ? "毛额 \(ApiValueHelpers.formatYuan(batch.pieceworkGross))" : "毛额 已脱敏")
                                 .font(.system(size: settings.scaleUI(14), weight: .bold, design: .rounded))
-                                .foregroundStyle(p.fgColor)
+                                .foregroundStyle(batch.isVoidOrCancelled ? p.mutedColor : p.fgColor)
                             if settlementVisible {
                                 Text("基础 \(ApiValueHelpers.formatYuan(batch.grossAmount.value)) + 补录 \(ApiValueHelpers.formatYuan(batch.supplementAmount.value)) - 质检 \(ApiValueHelpers.formatYuan(batch.deductionAmount.value)) = 净付 \(ApiValueHelpers.formatYuan(batch.netPayable))")
                                     .font(.system(size: settings.scaleUI(11), design: .rounded))
@@ -216,12 +240,14 @@ public struct SettlementWorkbenchView: View {
                             }
                             .buttonStyle(YongboButtonStyle(.primary, settings: settings))
 
-                            Button {
-                                triggerMissingProfileDemo(batchNo: batch.batchNo)
-                            } label: {
-                                Label("模拟缺失档案诊断", systemImage: "stethoscope")
+                            if coordinator.isDemoMode {
+                                Button {
+                                    triggerMissingProfileDemo(batchNo: batch.batchNo)
+                                } label: {
+                                    Label("演示缺失档案诊断", systemImage: "stethoscope")
+                                }
+                                .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                             }
-                            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
 
                             Button(role: .destructive) {
                                 voidBatch(batch)
@@ -267,12 +293,22 @@ public struct SettlementWorkbenchView: View {
                     Text("全部").tag("全部")
                     Text("待审核").tag("待审核")
                     Text("已通过").tag("已通过")
+                    Text("已生效").tag("已生效")
                     Text("已驳回").tag("已驳回")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 240)
+                .frame(width: 290)
                 Spacer()
+            }
+
+            if filtered.isEmpty {
+                YongboEmptyStateCard(
+                    symbol: "doc.text.magnifyingglass",
+                    title: "暂无符合条件的补录记录",
+                    detail: "可点击右上角「发起自助补录」提交补录单据。",
+                    settings: settings
+                )
             }
 
             ForEach(filtered) { item in
@@ -282,7 +318,7 @@ public struct SettlementWorkbenchView: View {
                             Text(item.title)
                                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13.5), weight: .semibold))
                                 .foregroundStyle(p.fgColor)
-                            YongboStatusPill(item.status, tone: item.status == "已通过" ? .good : (item.status == "已驳回" ? .bad : .gold), settings: settings)
+                            YongboStatusPill(item.status, tone: item.status == "已通过" || item.status == "已生效" ? .good : (item.status == "已驳回" ? .bad : .gold), settings: settings)
                         }
                         Text("\(item.payeeName) · 补录日期 \(item.supplementDate) · 来源 \(item.operationSource)")
                             .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
@@ -290,20 +326,37 @@ public struct SettlementWorkbenchView: View {
                     }
                     Spacer()
 
-                    if let att = item.attachmentName {
-                        Button {
-                            previewRequest = NativeMediaPreviewRequest(
-                                title: "补录凭证 · \(item.title)",
-                                fileName: att,
-                                previewURL: URL(string: "https://example.invalid/demo"),
-                                fileSize: 1_240_000,
-                                deliveryChannel: "云端",
-                                cacheKey: "supplement-\(item.id)-\(att)"
-                            )
-                        } label: {
-                            Label("预览附件", systemImage: "paperclip")
+                    if let att = item.attachmentName, !att.isEmpty {
+                        if let rawURL = item.attachmentURL, let realURL = URL(string: rawURL) {
+                            Button {
+                                previewRequest = NativeMediaPreviewRequest(
+                                    title: "补录凭证 · \(item.title)",
+                                    fileName: att,
+                                    previewURL: realURL,
+                                    downloadURL: realURL,
+                                    fileSize: 0,
+                                    deliveryChannel: "云端",
+                                    cacheKey: "supplement-\(item.id)-\(att)"
+                                )
+                            } label: {
+                                Label("预览附件", systemImage: "paperclip")
+                            }
+                            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                        } else if coordinator.isDemoMode {
+                            Button {
+                                previewRequest = NativeMediaPreviewRequest(
+                                    title: "补录凭证 · \(item.title)",
+                                    fileName: att,
+                                    previewURL: nil,
+                                    fileSize: 1_240_000,
+                                    deliveryChannel: "演示模式",
+                                    cacheKey: "supplement-demo-\(item.id)-\(att)"
+                                )
+                            } label: {
+                                Label("预览附件", systemImage: "paperclip")
+                            }
+                            .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                         }
-                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     }
 
                     Text(settlementVisible ? ApiValueHelpers.formatYuan(item.amount.value) : "已脱敏")
@@ -311,14 +364,13 @@ public struct SettlementWorkbenchView: View {
                         .foregroundStyle(p.fgColor)
                         .frame(width: 96, alignment: .trailing)
 
-                    if canManageSettlement && item.status == "待审核" {
-                        Button("通过") {
-                            if let idx = supplements.firstIndex(where: { $0.id == item.id }) {
-                                supplements[idx].status = "已通过"
-                            }
-                            coordinator.showToast("补录「\(item.title)」已通过", symbol: "checkmark.circle.fill")
+                    if canManageSettlement {
+                        Button(role: .destructive) {
+                            Task { await deleteSupplementRecord(item) }
+                        } label: {
+                            Label("删除", systemImage: "trash")
                         }
-                        .buttonStyle(YongboButtonStyle(.primary, settings: settings))
+                        .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
                     }
                 }
                 .padding(14)
@@ -335,28 +387,45 @@ public struct SettlementWorkbenchView: View {
             .map { $0.components(separatedBy: "\t") }
 
         return VStack(alignment: .leading, spacing: 14) {
-            Text("质检差错批量导入 v2（支持从 Excel/Numbers 直接复制粘贴 Tab 分隔行）")
+            Text("质检差错数据预检（粘贴 Excel/Numbers 的 Tab 分隔行：姓名 / 单号 / 原因 / 扣款金额）")
                 .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(13.5), weight: .semibold))
                 .foregroundStyle(p.fgColor)
 
-            TextEditor(text: $qualityPasteText)
-                .font(.system(size: 12.5, design: .monospaced))
-                .frame(height: 120)
-                .padding(8)
-                .background(p.feedColor, in: RoundedRectangle(cornerRadius: 10))
+            ZStack(alignment: .topLeading) {
+                if qualityPasteText.isEmpty {
+                    Text("在此粘贴 Tab 分隔的质检记录，例如：姓名[Tab]单号[Tab]差错原因[Tab]扣款金额")
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(p.mutedColor)
+                        .padding(14)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $qualityPasteText)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(height: 130)
+                    .padding(8)
+            }
+            .background(p.feedColor, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.lineColor, lineWidth: 0.75))
 
             HStack {
-                Text("已预检识别 \(rows.count) 条质检记录")
+                Text("已解析 \(rows.count) 条质检记录")
                     .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(12)))
                     .foregroundStyle(p.subColor)
                 Spacer()
-                Button {
-                    coordinator.showToast("已导入 \(rows.count) 条质检差错记录（v2 契约）", symbol: "checkmark.seal.fill")
-                } label: {
-                    Label("确认导入质检差错", systemImage: "square.and.arrow.down.fill")
+                if coordinator.isDemoMode {
+                    Button {
+                        coordinator.showToast("演示模式：已模拟导入 \(rows.count) 条质检差错记录", symbol: "checkmark.seal.fill")
+                    } label: {
+                        Label("演示导入", systemImage: "square.and.arrow.down.fill")
+                    }
+                    .buttonStyle(YongboButtonStyle(.primary, settings: settings))
+                    .disabled(rows.isEmpty)
+                } else {
+                    Text("正式环境批量质检入账请使用 Excel 模板导入")
+                        .font(MacFontCatalog.font(settings.font, size: settings.scaleUI(11.5)))
+                        .foregroundStyle(p.mutedColor)
                 }
-                .buttonStyle(YongboButtonStyle(.primary, settings: settings))
-                .disabled(rows.isEmpty)
             }
         }
         .padding(18)
@@ -364,7 +433,9 @@ public struct SettlementWorkbenchView: View {
     }
 
     private func loadSettlementData() async {
+        loadError = nil
         if coordinator.isDemoMode {
+            qualityPasteText = "周墨\tRW-1203-0071\t出血线错误\t-25.00\n林禾\tRW-1203-0068\t文字错别字\t-15.00"
             batches = [
                 SettlementBatchDTO(id: 101, batchNo: "SET-202612-01", period: "2026-12", state: "generated", payeeCount: 14, grossAmount: SafeDecimal(Decimal(string: "18640.50")!), supplementAmount: SafeDecimal(Decimal(string: "1280.00")!), deductionAmount: SafeDecimal(Decimal(string: "145.00")!), createdAt: "2026-12-10 09:00"),
                 SettlementBatchDTO(id: 100, batchNo: "SET-202611-02", period: "2026-11", state: "confirmed", payeeCount: 16, grossAmount: SafeDecimal(Decimal(string: "24120.00")!), supplementAmount: SafeDecimal(Decimal(string: "960.50")!), deductionAmount: SafeDecimal(Decimal(string: "80.00")!), createdAt: "2026-11-30 18:20")
@@ -376,17 +447,36 @@ public struct SettlementWorkbenchView: View {
             return
         }
 
-        async let batchesRes = try? coordinator.facade.settlement.listBatches()
-        async let suppRes = try? coordinator.facade.settlement.listSupplements()
-        let (loadedBatches, loadedSupps) = await (batchesRes, suppRes)
-        if let loadedBatches {
-            batches = loadedBatches
+        isLoading = true
+        defer { isLoading = false }
+        var batchErr: String?
+        do {
+            batches = try await coordinator.facade.settlement.listBatches()
+        } catch {
+            batchErr = error.localizedDescription
         }
-        if let loadedSupps {
-            supplements = loadedSupps
+        do {
+            supplements = try await coordinator.facade.settlement.listSupplements()
+        } catch {
+            if batchErr == nil { batchErr = error.localizedDescription }
         }
-        if loadedBatches == nil && loadedSupps == nil {
-            coordinator.showToast("当前账号暂无计件结算批次查看权限或数据为空", symbol: "info.circle")
+        if let batchErr, batches.isEmpty && supplements.isEmpty {
+            loadError = batchErr
+        }
+    }
+
+    private func deleteSupplementRecord(_ item: SupplementRecordDTO) async {
+        if coordinator.isDemoMode {
+            supplements.removeAll { $0.id == item.id }
+            coordinator.showToast("已删除补录「\(item.title)」", symbol: "trash")
+            return
+        }
+        do {
+            try await coordinator.facade.settlement.deleteSupplement(id: item.id, reason: "管理员删除补录")
+            supplements.removeAll { $0.id == item.id }
+            coordinator.showToast("已删除补录「\(item.title)」", symbol: "trash")
+        } catch {
+            coordinator.showToast("删除补录失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
         }
     }
 
@@ -588,10 +678,17 @@ private struct SelfSupplementComposeSheet: View {
     let onSubmit: (SupplementRecordDTO) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    @State private var title: String = ""
-    @State private var amountText: String = ""
-    @State private var supplementDate: String = "2026-12-10"
-    @State private var attachmentName: String = "作品完成截图.png"
+    @State private var orderNo: String = ""
+    @State private var difficultyClass: String = "标准"
+    @State private var pageCountText: String = "1"
+    @State private var supplementDate: String = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df.string(from: Date())
+    }()
+    @State private var notes: String = ""
+    @State private var isSubmitting = false
 
     private var settings: AppSettings { coordinator.settings }
 
@@ -601,38 +698,82 @@ private struct SelfSupplementComposeSheet: View {
                 .font(.title3.bold())
 
             Form {
-                TextField("补录事项标题", text: $title)
-                TextField("申请金额（元）", text: $amountText)
-                TextField("补录日期（yyyy-MM-dd）", text: $supplementDate)
-                TextField("附件凭证名称", text: $attachmentName)
+                TextField("关联订单号 / 任务单号", text: $orderNo, prompt: Text("例如 RW-202612-001"))
+                    .textFieldStyle(.roundedBorder)
+                Picker("难度等级", selection: $difficultyClass) {
+                    Text("简单").tag("简单")
+                    Text("标准").tag("标准")
+                    Text("高难").tag("高难")
+                }
+                TextField("计件页数 / 数量", text: $pageCountText, prompt: Text("1"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("补录日期（yyyy-MM-dd）", text: $supplementDate, prompt: Text("yyyy-MM-dd"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("补充说明", text: $notes, prompt: Text("可选，填写补录背景说明"))
+                    .textFieldStyle(.roundedBorder)
             }
             .formStyle(.grouped)
-            .frame(height: 200)
+            .frame(height: 245)
 
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.buttonStyle(YongboButtonStyle(.secondary, settings: settings))
-                Button("提交补录") {
-                    let dec = ApiValueHelpers.parseDecimal(amountText) ?? 0
-                    let item = SupplementRecordDTO(
-                        id: Int64.random(in: 1000...9999),
-                        payeeUserId: coordinator.session?.user.id ?? 1001,
-                        payeeName: coordinator.currentUserDisplayName,
-                        supplementDate: supplementDate,
-                        operationSource: "self_supplement",
-                        title: title,
-                        amount: SafeDecimal(PieceworkMoneyMath.roundToCent(dec)),
-                        status: "待审核",
-                        attachmentName: attachmentName.isEmpty ? nil : attachmentName
-                    )
-                    onSubmit(item)
-                    dismiss()
+                Button("取消") { dismiss() }
+                    .buttonStyle(YongboButtonStyle(.secondary, settings: settings))
+                Button(isSubmitting ? "提交中…" : "提交补录") {
+                    Task { await submitSupplement() }
                 }
                 .buttonStyle(YongboButtonStyle(.primary, settings: settings))
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isSubmitting || orderNo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(22)
-        .frame(width: 440)
+        .frame(width: 460)
+    }
+
+    private func submitSupplement() async {
+        let trimmedOrder = orderNo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDate = supplementDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let month = String(trimmedDate.prefix(7))
+        let pages = max(1, Int(pageCountText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1)
+
+        if coordinator.isDemoMode {
+            let item = SupplementRecordDTO(
+                id: Int64.random(in: 1000...9999),
+                payeeUserId: coordinator.session?.user.id ?? 1001,
+                payeeName: coordinator.currentUserDisplayName,
+                supplementDate: trimmedDate,
+                operationSource: "self_supplement",
+                title: "单号 \(trimmedOrder) · \(difficultyClass)",
+                amount: SafeDecimal(Decimal(pages * 80)),
+                status: "待审核",
+                attachmentName: nil
+            )
+            onSubmit(item)
+            dismiss()
+            return
+        }
+
+        isSubmitting = true
+        defer { isSubmitting = false }
+        do {
+            let uid = coordinator.session?.user.id ?? 0
+            if let created = try await coordinator.facade.settlement.createSupplement(
+                payeeUserId: uid,
+                businessMonth: month,
+                orderNo: trimmedOrder,
+                difficultyClass: difficultyClass,
+                pageCount: pages,
+                supplementDate: trimmedDate,
+                notes: notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            ) {
+                onSubmit(created)
+                dismiss()
+            } else {
+                coordinator.showToast("补录已提交，请刷新查看最新列表", symbol: "checkmark.circle.fill")
+                dismiss()
+            }
+        } catch {
+            coordinator.showToast("提交补录失败：\(error.localizedDescription)", symbol: "xmark.circle.fill")
+        }
     }
 }

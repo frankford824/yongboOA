@@ -701,18 +701,89 @@ public struct TaskAndAssetClient: Sendable {
         }
     }
 
-    /// 1:1 对齐 Windows AssetResourceClient.BrowseMaterialsAsync (`/v1/asset-workbench/materials/browse`)
+    /// 1:1 对齐 Windows WorkbenchAdminClient.ListAllDeletionTracesAsync (`/v1/asset-workbench/events?view=deletions&before_id=...`)
+    public func listDeletionItems(
+        date: String? = nil,
+        maxRows: Int = 500
+    ) async throws -> [AssetExplorerItemDTO] {
+        struct EventRow: Decodable, Sendable {
+            let id: Int64
+            let event_type: String?
+            let entity_id: Int64?
+            let actor_name: String?
+            let actor_username: String?
+            let created_at: String?
+            let payload: [String: JSONValue]?
+        }
+        var results: [AssetExplorerItemDTO] = []
+        var beforeId: Int64? = nil
+        while results.count < maxRows {
+            let url = YongboHTTPTransport.buildQuery("/v1/asset-workbench/events", parameters: [
+                ("view", "deletions"),
+                ("date", date?.isEmpty == true ? nil : date),
+                ("before_id", beforeId.map(String.init)),
+                ("page", "1"),
+                ("page_size", "100")
+            ])
+            let resp: ApiPagedEnvelope<EventRow> = try await transport.sendJSON(
+                method: "GET",
+                pathAndQuery: url,
+                pathTemplate: "/v1/asset-workbench/events",
+                timeout: 30
+            )
+            if resp.data.isEmpty { break }
+            var advanced = false
+            for ev in resp.data {
+                if let prev = beforeId, ev.id >= prev { continue }
+                beforeId = ev.id
+                advanced = true
+                let p = ev.payload
+                let nameCand = p?["original_filename"]?.stringValue
+                    ?? p?["filename"]?.stringValue
+                    ?? p?["file_name"]?.stringValue
+                    ?? p?["submission_no"]?.stringValue
+                let name = (nameCand?.isEmpty == false ? nameCand! : "删除记录 #\(ev.id)")
+                let ext = (name as NSString).pathExtension.lowercased()
+                let dirName = p?["upload_directory_name"]?.stringValue
+                    ?? p?["directory_name"]?.stringValue
+                    ?? "删除溯源"
+                let actor = ev.actor_name ?? ev.actor_username ?? "系统"
+                let reason = p?["reason"]?.stringValue ?? p?["delete_reason"]?.stringValue ?? "已删除"
+                let fileSizeBytes = Int64(p?["file_size"]?.stringValue ?? "0") ?? 0
+                results.append(AssetExplorerItemDTO(
+                    id: ev.entity_id ?? ev.id,
+                    directoryId: 0,
+                    directoryName: dirName,
+                    fileName: name,
+                    fileExt: ext.isEmpty ? "file" : ext,
+                    fileSize: fileSizeBytes,
+                    uploaderName: p?["owner_name"]?.stringValue ?? actor,
+                    difficultyLevel: p?["difficulty_class"]?.stringValue ?? "标准",
+                    operationSource: p?["operation_source"]?.stringValue ?? "client_upload",
+                    supplementDate: p?["supplement_date"]?.stringValue,
+                    uploadedAt: TaskMapper.formatLocalDateTime(ev.created_at),
+                    isDeleted: true,
+                    deletedBy: actor,
+                    deleteReason: reason
+                ))
+            }
+            if !advanced || resp.data.count < 100 { break }
+        }
+        return results
+    }
+
+    /// 1:1 对齐 Windows AssetResourceClient.BrowseMaterialsAsync (`/v1/asset-workbench/materials/browse`, `page_size`)
     public func browseMaterials(
         path folderPath: String = "",
-        query: String? = nil,
+        source: String? = nil,
         page: Int = 1,
-        pageSize: Int = 50
+        pageSize: Int = 40
     ) async throws -> MaterialBrowseResultDTO {
         let url = YongboHTTPTransport.buildQuery("/v1/asset-workbench/materials/browse", parameters: [
             ("path", folderPath.isEmpty ? nil : folderPath),
-            ("q", query),
+            ("source", source == nil || source == "all" ? nil : source),
             ("page", String(page)),
-            ("size", String(pageSize))
+            ("page_size", String(pageSize))
         ])
         let resp: ApiDataEnvelope<MaterialBrowseResultDTO> = try await transport.sendJSON(
             method: "GET",
@@ -721,6 +792,228 @@ public struct TaskAndAssetClient: Sendable {
             timeout: 30
         )
         return resp.data ?? MaterialBrowseResultDTO()
+    }
+
+    /// 1:1 对齐 Windows AssetResourceClient.SearchSystemAssetsAsync (`/v1/asset-workbench/system-search`)
+    public func searchSystemAssets(
+        query: String? = nil,
+        page: Int = 1,
+        pageSize: Int = 40
+    ) async throws -> [SystemAssetRowDTO] {
+        struct Result: Decodable, Sendable { let items: [SystemAssetRowDTO]? }
+        let url = YongboHTTPTransport.buildQuery("/v1/asset-workbench/system-search", parameters: [
+            ("q", query),
+            ("page", String(page)),
+            ("page_size", String(pageSize))
+        ])
+        let resp: ApiDataEnvelope<Result> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: url,
+            pathTemplate: "/v1/asset-workbench/system-search",
+            timeout: 30
+        )
+        return resp.data?.items ?? []
+    }
+
+    /// 1:1 对齐 Windows AssetResourceClient.SearchClientMaterialsAsync (`/v1/asset-workbench/client-materials/search`)
+    public func searchClientMaterials(
+        query: String? = nil,
+        page: Int = 1,
+        pageSize: Int = 40
+    ) async throws -> [SystemAssetRowDTO] {
+        struct ClientRow: Decodable, Sendable {
+            let id: Int64
+            let asset_id: Int64?
+            let title: String?
+            let filename_snapshot: String?
+            let source_label: String?
+            let source_type: String?
+            let created_at: String?
+        }
+        struct Result: Decodable, Sendable { let items: [ClientRow]? }
+        let url = YongboHTTPTransport.buildQuery("/v1/asset-workbench/client-materials/search", parameters: [
+            ("q", query),
+            ("page", String(page)),
+            ("page_size", String(pageSize))
+        ])
+        let resp: ApiDataEnvelope<Result> = try await transport.sendJSON(
+            method: "GET",
+            pathAndQuery: url,
+            pathTemplate: "/v1/asset-workbench/client-materials/search",
+            timeout: 30
+        )
+        return (resp.data?.items ?? []).map { r in
+            let encoded = try? JSONEncoder().encode([
+                "id": String(r.asset_id ?? r.id),
+                "file_name": r.filename_snapshot ?? r.title ?? "素材 #\(r.id)",
+                "product_name": r.title ?? "",
+                "source_label": r.source_label ?? "客户端素材",
+                "source_type": r.source_type ?? "client_material",
+                "created_at": r.created_at ?? ""
+            ])
+            if let encoded, let row = try? JSONDecoder().decode(SystemAssetRowDTO.self, from: encoded) {
+                return row
+            }
+            return try! JSONDecoder().decode(SystemAssetRowDTO.self, from: Data("{\"id\":\(r.id)}".utf8))
+        }
+    }
+
+    /// 真实分片/直传上传并提交计件提交单（1:1 对齐 Windows UploadLocalFileAsync + SubmitUploadedSessionsAsync）
+    public func uploadAndSubmitCandidates(
+        _ candidates: [LocalUploadCandidate],
+        uploadDirectoryId: Int64?,
+        orderNo: String? = nil,
+        notes: String? = nil
+    ) async throws -> Int {
+        guard !candidates.isEmpty else { return 0 }
+
+        struct CreateSessionBody: Encodable, Sendable {
+            let filename: String
+            let file_size: Int64
+            let mime_type: String
+            let upload_directory_id: Int64?
+            let relative_path: String
+            let is_folder_upload: Bool
+            let expected_business_month: String
+            let upload_batch_id: String
+        }
+        struct UploadSessionObj: Decodable, Sendable {
+            let session_id: String?
+            let id: String?
+            var effectiveId: String { session_id ?? id ?? "" }
+        }
+        struct UploadPartPlan: Decodable, Sendable {
+            let part_number: Int?
+            let upload_url: String?
+            let url: String?
+        }
+        struct UploadPlanObj: Decodable, Sendable {
+            let mode: String?
+            let upload_url: String?
+            let put_url: String?
+            let parts: [UploadPartPlan]?
+            let headers: [String: String]?
+        }
+        struct CreateSessionResp: Decodable, Sendable {
+            let session: UploadSessionObj?
+            let plan: UploadPlanObj?
+        }
+        struct CompletedPart: Encodable, Sendable {
+            let part_number: Int
+            let etag: String
+        }
+        struct CompleteBody: Encodable, Sendable {
+            let parts: [CompletedPart]
+        }
+        struct SubItem: Encodable, Sendable {
+            let order_no: String?
+            let difficulty_class: String?
+            let finalized: Bool
+            let page_count: Int
+            let item_count: Int
+            let upload_session_ids: [String]
+        }
+        struct SubReq: Encodable, Sendable {
+            let notes: String?
+            let expected_business_month: String
+            let items: [SubItem]
+        }
+
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM"
+        let bizMonth = df.string(from: Date())
+        let batchId = UUID().uuidString
+
+        let groups = DriveUploadPlanner.groupByTopLevelWork(candidates)
+        var submissionItems: [SubItem] = []
+
+        for group in groups {
+            var sessionIds: [String] = []
+            let diff = group.items.first?.difficultyLevel ?? "标准"
+            for candidate in group.items {
+                let data = try Data(contentsOf: candidate.fullURL)
+                let body = CreateSessionBody(
+                    filename: candidate.displayName,
+                    file_size: Int64(data.count),
+                    mime_type: "application/octet-stream",
+                    upload_directory_id: uploadDirectoryId,
+                    relative_path: candidate.relativePath,
+                    is_folder_upload: candidate.isFolderUpload,
+                    expected_business_month: bizMonth,
+                    upload_batch_id: batchId
+                )
+                let created: ApiDataEnvelope<CreateSessionResp> = try await transport.sendJSON(
+                    method: "POST",
+                    pathAndQuery: "/v1/asset-workbench/upload-sessions",
+                    pathTemplate: "/v1/asset-workbench/upload-sessions",
+                    body: body,
+                    timeout: 30
+                )
+                guard let sess = created.data?.session, !sess.effectiveId.isEmpty,
+                      let plan = created.data?.plan else {
+                    throw YongboAPIError(info: ApiErrorInfo(
+                        statusCode: 500, code: "UPLOAD_PLAN_MISSING",
+                        message: "服务端未返回有效上传计划（\(candidate.displayName)）。",
+                        traceId: "", method: "POST", pathTemplate: "/v1/asset-workbench/upload-sessions"
+                    ))
+                }
+
+                var completedParts: [CompletedPart] = []
+                if let directStr = plan.upload_url ?? plan.put_url ?? plan.parts?.first?.upload_url ?? plan.parts?.first?.url,
+                   let directURL = URL(string: directStr) {
+                    var req = URLRequest(url: directURL)
+                    req.httpMethod = "PUT"
+                    req.httpBody = data
+                    req.timeoutInterval = 180
+                    for (k, v) in (plan.headers ?? [:]) {
+                        req.setValue(v, forHTTPHeaderField: k)
+                    }
+                    let (_, resp) = try await URLSession.shared.data(for: req)
+                    if let http = resp as? HTTPURLResponse {
+                        guard (200..<300).contains(http.statusCode) else {
+                            throw YongboAPIError(info: ApiErrorInfo(
+                                statusCode: http.statusCode, code: "OSS_PUT_FAILED",
+                                message: "对象存储直传失败（HTTP \(http.statusCode)）。",
+                                traceId: "", method: "PUT", pathTemplate: "oss"
+                            ))
+                        }
+                        let etag = (http.value(forHTTPHeaderField: "ETag") ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                        completedParts.append(CompletedPart(part_number: 1, etag: etag))
+                    }
+                }
+
+                let esc = sess.effectiveId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sess.effectiveId
+                try await transport.sendNoContent(
+                    method: "POST",
+                    pathAndQuery: "/v1/asset-workbench/upload-sessions/\(esc)/complete",
+                    pathTemplate: "/v1/asset-workbench/upload-sessions/{session_id}/complete",
+                    body: CompleteBody(parts: completedParts),
+                    timeout: 30
+                )
+                sessionIds.append(sess.effectiveId)
+            }
+            if !sessionIds.isEmpty {
+                submissionItems.append(SubItem(
+                    order_no: orderNo,
+                    difficulty_class: diff,
+                    finalized: true,
+                    page_count: 1,
+                    item_count: 1,
+                    upload_session_ids: sessionIds
+                ))
+            }
+        }
+
+        guard !submissionItems.isEmpty else { return 0 }
+        try await transport.sendNoContent(
+            method: "POST",
+            pathAndQuery: "/v1/asset-workbench/submissions",
+            pathTemplate: "/v1/asset-workbench/submissions",
+            body: SubReq(notes: notes, expected_business_month: bizMonth, items: submissionItems),
+            timeout: 45
+        )
+        return candidates.count
     }
 
     public func getDriveFilePreview(fileId: Int64) async throws -> WorkbenchFilePreviewDTO? {

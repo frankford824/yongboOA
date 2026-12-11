@@ -585,7 +585,7 @@ public final class AppCoordinator {
             let grossRate = totalRev > 0 ? String(format: "毛利率 %.1f%%", NSDecimalNumber(decimal: (totalGross / totalRev) * 100).doubleValue) : "—"
             dashboardMetrics = [
                 HomeMetricItem(label: "销售额", value: ApiValueHelpers.formatYuan(totalRev), sub: "\(from) ~ \(to)", goldTop: true),
-                HomeMetricItem(label: "有效订单", value: "\(totalOrd)", sub: "覆盖 \(uniqueDays) 天"),
+                HomeMetricItem(label: "有效订单", value: totalOrd.formatted(), sub: "覆盖 \(uniqueDays) 天"),
                 HomeMetricItem(label: "已核实成本", value: ApiValueHelpers.formatYuan(totalCost), sub: costRate),
                 HomeMetricItem(label: "核实毛利", value: ApiValueHelpers.formatYuan(totalGross), sub: grossRate)
             ]
