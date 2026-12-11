@@ -240,11 +240,47 @@ public struct AuthSessionDTO: Equatable, Sendable, Codable {
         case tokenType = "token_type"
         case expiresAt = "expires_at"
     }
+
+    public init(sessionId: String? = nil, token: String? = nil, tokenType: String? = nil, expiresAt: Date? = nil) {
+        self.sessionId = sessionId
+        self.token = token
+        self.tokenType = tokenType
+        self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let s = try? c.decode(String.self, forKey: .sessionId) {
+            sessionId = s
+        } else if let n = try? c.decode(Int64.self, forKey: .sessionId) {
+            sessionId = String(n)
+        } else {
+            sessionId = nil
+        }
+        token = try? c.decode(String.self, forKey: .token)
+        tokenType = try? c.decode(String.self, forKey: .tokenType)
+        if let rawDate = try? c.decode(String.self, forKey: .expiresAt) {
+            expiresAt = ApiValueHelpers.parseNaiveUtcOrOffset(rawDate)
+        } else {
+            expiresAt = try? c.decode(Date.self, forKey: .expiresAt)
+        }
+    }
 }
 
 public struct AuthResultDTO: Equatable, Sendable, Codable {
     public var user: WorkflowUserDTO?
     public var session: AuthSessionDTO?
+
+    public init(user: WorkflowUserDTO? = nil, session: AuthSessionDTO? = nil) {
+        self.user = user
+        self.session = session
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        user = try? c.decode(WorkflowUserDTO.self, forKey: .user)
+        session = try? c.decode(AuthSessionDTO.self, forKey: .session)
+    }
 }
 
 public struct DataVisibilityDTO: Equatable, Sendable, Codable {

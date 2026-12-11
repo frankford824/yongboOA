@@ -191,4 +191,40 @@ struct TransportAndSessionTests {
         #expect(catalog.apps.count == 8)
         #expect(catalog.presets.count == 6)
     }
+
+    @Test("统一 OA 登录响应的 Set-Cookie 持久化并在后续 /v1/auth/me 请求自动携带")
+    func setCookiePersistedAcrossLoginAndMe() async throws {
+        let mock = MockHTTPExecutor { req in
+            let path = req.url?.path ?? ""
+            if path == "/v1/auth/login" {
+                return .init(
+                    statusCode: 200,
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Set-Cookie": "oa_session=tok_998877; Path=/; HttpOnly; Secure"
+                    ],
+                    body: Data(#"{"data":{"user":{"id":101,"username":"frank","display_name":"Frank"}}}"#.utf8)
+                )
+            }
+            if path == "/v1/auth/me" {
+                let cookieHeader = req.value(forHTTPHeaderField: "Cookie") ?? ""
+                guard cookieHeader.contains("oa_session=tok_998877") else {
+                    return .init(statusCode: 401, headers: ["Content-Type": "application/json"], body: Data(#"{"code":"UNAUTHORIZED","message":"missing cookie"}"#.utf8))
+                }
+                return .init(statusCode: 200, headers: ["Content-Type": "application/json"], body: Data(#"{"data":{"id":101,"username":"frank","display_name":"Frank"}}"#.utf8))
+            }
+            return .init(statusCode: 404, headers: ["Content-Type": "application/json"], body: Data(#"{"error":"not found"}"#.utf8))
+        }
+
+        let facade = YongboAPIFacade(
+            baseURL: "https://oa.yongbo.cloud",
+            authMode: .unifiedOaCookie,
+            executorFactory: { _, _, _ in mock }
+        )
+
+        let snap = try await facade.session.login(username: "frank", password: "secret")
+        #expect(snap.user.id == 101)
+        let stored = await facade.transport.cookieStorage.cookies(for: URL(string: "https://oa.yongbo.cloud")!) ?? []
+        #expect(stored.contains { $0.name == "oa_session" && $0.value == "tok_998877" })
+    }
 }

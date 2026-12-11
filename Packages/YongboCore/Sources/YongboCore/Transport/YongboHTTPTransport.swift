@@ -106,7 +106,7 @@ public actor YongboHTTPTransport {
         unauthorizedHandler: UnauthorizedHandler? = nil
     ) {
         let normalized = Self.normalizeBaseURL(baseURL)
-        let cookies = HTTPCookieStorage()
+        let cookies = Self.makeIsolatedCookieStorage()
         self.baseURL = normalized
         self.authMode = authMode
         self.cookieStorage = cookies
@@ -174,7 +174,7 @@ public actor YongboHTTPTransport {
         self.bearerToken = nil
         self.oaSessionEstablished = false
         let normalized = Self.normalizeBaseURL(rawURL)
-        let cookies = HTTPCookieStorage()
+        let cookies = Self.makeIsolatedCookieStorage()
         self.baseURL = normalized
         self.authMode = authMode
         self.cookieStorage = cookies
@@ -199,7 +199,7 @@ public actor YongboHTTPTransport {
         cancelAllInFlight()
         self.bearerToken = nil
         self.oaSessionEstablished = false
-        let cookies = HTTPCookieStorage()
+        let cookies = Self.makeIsolatedCookieStorage()
         self.cookieStorage = cookies
         replaceExecutor(Self.makeExecutor(
             baseURL: baseURL,
@@ -321,7 +321,14 @@ public actor YongboHTTPTransport {
         switch authMode {
         case .unifiedOaCookie:
             req.httpShouldHandleCookies = true
+            req.mainDocumentURL = baseURL
             req.setValue(originHeaderValue, forHTTPHeaderField: "Origin")
+            if let stored = cookieStorage.cookies(for: url), !stored.isEmpty {
+                let cookieHeaders = HTTPCookie.requestHeaderFields(with: stored)
+                for (k, v) in cookieHeaders {
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+            }
         case .mainBearer:
             req.httpShouldHandleCookies = false
             if let bearerToken, !bearerToken.isEmpty {
@@ -365,6 +372,20 @@ public actor YongboHTTPTransport {
         let traceId = http.value(forHTTPHeaderField: "X-Trace-ID") ?? ""
         traceLogger?("\(method) \(pathTemplate) -> \(http.statusCode)" + (traceId.isEmpty ? "" : " [trace=\(traceId)]"))
 
+        // 统一 OA 模式显式同步 Set-Cookie 到独立内存容器，确保登录后的 /v1/auth/me 与 /oa-api/me 100% 携带会话 Cookie
+        if authMode == .unifiedOaCookie, generation == sessionGeneration {
+            var stringHeaders: [String: String] = [:]
+            for (k, v) in http.allHeaderFields {
+                if let ks = k as? String, let vs = v as? String {
+                    stringHeaders[ks] = vs
+                }
+            }
+            let receivedCookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+            if !receivedCookies.isEmpty {
+                cookieStorage.setCookies(receivedCookies, for: url, mainDocumentURL: baseURL)
+            }
+        }
+
         guard (200...299).contains(http.statusCode) else {
             let rawBody = String(data: data, encoding: .utf8)
             let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
@@ -377,7 +398,7 @@ public actor YongboHTTPTransport {
                 retryAfter: retryAfter
             )
             let apiError = YongboAPIError(info: info)
-            if apiError.isUnauthorized && generation == sessionGeneration {
+            if apiError.isUnauthorized && generation == sessionGeneration && pathTemplate != "/v1/auth/login" {
                 unauthorizedHandler?(apiError)
             }
             throw apiError
@@ -496,6 +517,18 @@ public actor YongboHTTPTransport {
         return nil
     }
 
+    /// 创建真正可用的隔离内存 HTTPCookieStorage（macOS 下直接调用 `HTTPCookieStorage()` 会返回空壳导致 Set-Cookie 全部丢失）。
+    private static func makeIsolatedCookieStorage() -> HTTPCookieStorage {
+        let ephemeral = URLSessionConfiguration.ephemeral
+        if let storage = ephemeral.httpCookieStorage {
+            storage.cookieAcceptPolicy = .always
+            return storage
+        }
+        let shared = HTTPCookieStorage.shared
+        shared.cookieAcceptPolicy = .always
+        return shared
+    }
+
     private static func makeExecutor(
         baseURL: URL,
         authMode: ApiAuthMode,
@@ -508,7 +541,7 @@ public actor YongboHTTPTransport {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = authMode == .unifiedOaCookie ? cookieStorage : nil
         config.httpShouldSetCookies = authMode == .unifiedOaCookie
-        config.httpCookieAcceptPolicy = authMode == .unifiedOaCookie ? .onlyFromMainDocumentDomain : .never
+        config.httpCookieAcceptPolicy = authMode == .unifiedOaCookie ? .always : .never
         config.httpMaximumConnectionsPerHost = 16
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 300
